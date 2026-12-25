@@ -27,17 +27,21 @@ fn unhex(s: str) -> Vec<u8> {
 }
 
 fn mk_payment(args: Vec<str>) -> xrpl.Payment {
+    mk_payment_at(args, 1)
+}
+
+fn mk_payment_at(args: Vec<str>, at: u64) -> xrpl.Payment {
     xrpl.Payment {
-        account: unhex(args[1].clone()),
-        destination: unhex(args[2].clone()),
-        amount_drops: parse_u64(args[3].clone()),
-        fee_drops: parse_u64(args[4].clone()),
-        sequence: parse_u64(args[5].clone()).to_u32(),
-        flags: parse_u64(args[6].clone()).to_u32(),
-        last_ledger_sequence: parse_opt(args[7].clone()),
-        destination_tag: parse_opt(args[8].clone()),
-        source_tag: parse_opt(args[9].clone()),
-        signing_pubkey: unhex(args[10].clone()),
+        account: unhex(args[at].clone()),
+        destination: unhex(args[at + 1].clone()),
+        amount_drops: parse_u64(args[at + 2].clone()),
+        fee_drops: parse_u64(args[at + 3].clone()),
+        sequence: parse_u64(args[at + 4].clone()).to_u32(),
+        flags: parse_u64(args[at + 5].clone()).to_u32(),
+        last_ledger_sequence: parse_opt(args[at + 6].clone()),
+        destination_tag: parse_opt(args[at + 7].clone()),
+        source_tag: parse_opt(args[at + 8].clone()),
+        signing_pubkey: unhex(args[at + 9].clone()),
         txn_signature: Option<Vec<u8>>.None,
     }
 }
@@ -85,6 +89,18 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
         match xrpl.signing_hash(mk_payment(args)) {
             Option.Some(h) => std.sys.Stdio.write_out("SIGNING_HASH ${std.enc.hex_str(h)}\n")?
             Option.None => std.sys.Stdio.write_out("SIGNING_HASH REFUSED\n")?
+        }
+    } else if mode == "sign-ed" {
+        let entropy = unhex(args[1].clone())
+        let pub = xrpl.ed25519_public_from_entropy(entropy)
+        std.sys.Stdio.write_out("PUBLIC_KEY ${std.enc.hex_str(xrpl.ed25519_signing_pubkey(pub))}\n")?
+        match xrpl.ed25519_signature(entropy, mk_payment_at(args, 2)) {
+            Option.Some(sig) => std.sys.Stdio.write_out("SIGNATURE ${std.enc.hex_str(sig)}\n")?
+            Option.None => std.sys.Stdio.write_out("SIGNATURE REFUSED\n")?
+        }
+        match xrpl.sign_ed25519_payment(entropy, mk_payment_at(args, 2)) {
+            Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
+            Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
         }
     } else if mode == "ripemd160-fill" {
         let count = parse_u64(args[1].clone())

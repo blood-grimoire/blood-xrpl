@@ -1,0 +1,51 @@
+/// Tests for the Ed25519 signing glue. Ed25519 is deterministic, so
+/// the expected signature and blob are exact values, computed by
+/// xrpl-py 5.2.2 over the same inputs. `crosscheck/sign.py`
+/// regenerates the corpus from xrpl-py live.
+namespace xrpl;
+
+fn s_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn s_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(s_nibble(s.byte(i)) * 16u8 + s_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+fn s_payment() -> Payment {
+    Payment {
+        account: s_bytes("a8683dc013f856accdd629e0730e9fbb707d0d1b"),
+        destination: s_bytes("629ccc144ac8464561f11d8870a57dc376a0d191"),
+        amount_drops: 1000000,
+        fee_drops: 10,
+        sequence: 792278,
+        flags: 0x80000000,
+        last_ledger_sequence: Option<u32>.None,
+        destination_tag: Option<u32>.None,
+        source_tag: Option<u32>.None,
+        signing_pubkey: [],
+        txn_signature: Option<Vec<u8>>.None,
+    }
+}
+
+test "ed25519 signature matches xrpl-py byte for byte" {
+    let entropy = s_bytes("000102030405060708090a0b0c0d0e0f")
+    match ed25519_signature(entropy, s_payment()) {
+        Option.Some(sig) => assert std.enc.hex_str(sig) == "3eb89e2f271dcb96cfee46801ca9fffc42d6412c47f711b8a018acc2515b66a4e3ba0f5a9c80ad8172d6fcf62f3d76058b2782fa34c18ba074ad123018f1b70f"
+        Option.None => assert false
+    }
+}
+
+test "fully signed blob matches xrpl-py byte for byte" {
+    let entropy = s_bytes("000102030405060708090a0b0c0d0e0f")
+    match sign_ed25519_payment(entropy, s_payment()) {
+        Option.Some(blob) => assert std.enc.hex_str(blob) == "120000228000000024000c16d66140000000000f424068400000000000000a7321ed951bf8b3b7c8aa4bc1b91790fc1b3ff7155cd729c2e6f038a93f5f3b9035dd8574403eb89e2f271dcb96cfee46801ca9fffc42d6412c47f711b8a018acc2515b66a4e3ba0f5a9c80ad8172d6fcf62f3d76058b2782fa34c18ba074ad123018f1b70f8114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+        Option.None => assert false
+    }
+}

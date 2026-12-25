@@ -15,8 +15,13 @@
 /// Fields write in canonical order: type code first, field code
 /// second. Length-prefixed fields use the XRPL variable length
 /// encoding. The signing payload is the prefix 0x53545800 plus the
-/// signing form of the fields: SigningPubKey present and empty, no
-/// TxnSignature. The signing hash is SHA-512Half of the payload.
+/// signing form of the fields: SigningPubKey present with its value
+/// as set on the transaction, no TxnSignature. (The gap spec said the
+/// signing form keeps SigningPubKey empty. xrpl-py's
+/// encode_for_signing keeps the value as set, and the ledger proof in
+/// the grimoire signed a payload carrying the real key. The oracle
+/// wins; this codec follows xrpl-py.) The signing hash is
+/// SHA-512Half of the payload.
 ///
 /// The byte-exact bar is xrpl-py 5.2.2. Tests: `codec_tests.blood`,
 /// plus `crosscheck/codec.py`.
@@ -86,8 +91,8 @@ priv fn payment_in_scope(p: Payment) -> bool {
     true
 }
 
-/// Writes the fields in canonical order. In signing form, the signing
-/// key writes empty and the signature field stays out.
+/// Writes the fields in canonical order. In signing form, the
+/// signature field stays out; every other field writes as set.
 priv fn write_fields(p: Payment, signing_form: bool) -> Vec<u8> {
     let out: Vec<u8> = []
     // (1, 2) TransactionType: UInt16, Payment = 0.
@@ -120,14 +125,10 @@ priv fn write_fields(p: Payment, signing_form: bool) -> Vec<u8> {
     // (6, 8) Fee: STAmount, native.
     write_header(mut out, 6, 8)
     write_native_amount(mut out, p.fee_drops)
-    // (7, 3) SigningPubKey: Blob.
+    // (7, 3) SigningPubKey: Blob, written as set in both forms.
     write_header(mut out, 7, 3)
-    if signing_form {
-        write_vlen(mut out, 0)
-    } else {
-        write_vlen(mut out, p.signing_pubkey.len())
-        for b in p.signing_pubkey { out.push(b) }
-    }
+    write_vlen(mut out, p.signing_pubkey.len())
+    for b in p.signing_pubkey { out.push(b) }
     // (7, 4) TxnSignature: Blob, never in signing form.
     if !signing_form {
         match p.txn_signature {

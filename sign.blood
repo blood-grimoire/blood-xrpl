@@ -1,0 +1,93 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// Ed25519 signing glue (`namespace xrpl`).
+///
+/// The wire from the package pieces to `std.crypto.ed25519`:
+/// entropy derives the private seed and the public key (piece 2), the
+/// key enters the Payment in its 0xED-prefixed form, the codec builds
+/// the signing payload (piece 3), and the primitive signs the payload
+/// bytes directly. Ed25519 signs the payload itself; the SHA-512Half
+/// in the codec serves the transaction ID, not this signature.
+///
+/// The ledger-validity of this exact path stands proven on testnet:
+/// `research/crypto-sign-proof-2026-12-25.md` in the grimoire repo
+/// records a Blood signature the network accepted as XRPL-valid.
+///
+/// This file claims no constant-time behavior. The private seed passes
+/// through plain buffers and stays in memory after use. Lab-grade
+/// only: throwaway testnet keys only.
+/// Tests: `sign_tests.blood`, plus `crosscheck/sign.py`.
+namespace xrpl;
+
+/// The Ed25519 public key of 16 bytes of seed entropy.
+pub fn ed25519_public_from_entropy(entropy: [u8]) -> [u8; 32] requires entropy.len == 16 {
+    std.crypto.ed25519_public(ed25519_private_from_entropy(entropy))
+}
+
+/// The 64-byte Ed25519 signature over the Payment's signing payload,
+/// under the key derived from the entropy. Returns None when the
+/// Payment stands outside the codec v1 scope.
+pub fn ed25519_signature(entropy: [u8], p: Payment) -> Option<Vec<u8>> requires entropy.len == 16 {
+    let seed32: [u8; 32] = ed25519_private_from_entropy(entropy)
+    let pub: [u8; 32] = std.crypto.ed25519_public(seed32)
+    let keyed: Payment = with_signing_key(p, move ed25519_signing_pubkey(pub))
+    match signing_payload(keyed) {
+        Option.Some(payload) => {
+            let sig: [u8; 64] = std.crypto.ed25519_sign_slice(seed32, payload)
+            let out: Vec<u8> = []
+            for i in 0..64 { out.push(sig[i]) }
+            Option<Vec<u8>>.Some(out)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// The fully signed Payment blob: the key in place, the signature in
+/// TxnSignature, serialized by the codec. Returns None when the
+/// Payment stands outside the codec v1 scope.
+pub fn sign_ed25519_payment(entropy: [u8], p: Payment) -> Option<Vec<u8>> requires entropy.len == 16 {
+    let seed32: [u8; 32] = ed25519_private_from_entropy(entropy)
+    let pub: [u8; 32] = std.crypto.ed25519_public(seed32)
+    let spk: Vec<u8> = ed25519_signing_pubkey(pub)
+    let keyed: Payment = with_signing_key(p, move spk)
+    match signing_payload(keyed.clone()) {
+        Option.Some(payload) => {
+            let sig: [u8; 64] = std.crypto.ed25519_sign_slice(seed32, payload)
+            let sigv: Vec<u8> = []
+            for i in 0..64 { sigv.push(sig[i]) }
+            let signed: Payment = Payment {
+                account: keyed.account,
+                destination: keyed.destination,
+                amount_drops: keyed.amount_drops,
+                fee_drops: keyed.fee_drops,
+                sequence: keyed.sequence,
+                flags: keyed.flags,
+                last_ledger_sequence: keyed.last_ledger_sequence,
+                destination_tag: keyed.destination_tag,
+                source_tag: keyed.source_tag,
+                signing_pubkey: keyed.signing_pubkey,
+                txn_signature: Option<Vec<u8>>.Some(sigv),
+            }
+            serialize_payment(signed)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// A copy of the Payment carrying the given signing public key.
+priv fn with_signing_key(p: Payment, move spk: Vec<u8>) -> Payment {
+    Payment {
+        account: p.account.clone(),
+        destination: p.destination.clone(),
+        amount_drops: p.amount_drops,
+        fee_drops: p.fee_drops,
+        sequence: p.sequence,
+        flags: p.flags,
+        last_ledger_sequence: p.last_ledger_sequence,
+        destination_tag: p.destination_tag,
+        source_tag: p.source_tag,
+        signing_pubkey: spk,
+        txn_signature: p.txn_signature.clone(),
+    }
+}
