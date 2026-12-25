@@ -60,7 +60,7 @@ fn parse_u64(s: str) -> u64 {
     n
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, secp256k1_sign.SignError } {
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, secp256k1_sign.SignError } {
     let args = std.os.args()
     let mode = args[0].clone()
     if mode == "ripemd160" {
@@ -122,6 +122,41 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, secp
             let pub = secp256k1_sign.account_public(ctx, entropy)?
             std.sys.Stdio.write_out("PUBLIC_KEY ${std.enc.hex_str(pub)}\n")?
             match secp256k1_sign.sign_payment(ctx, entropy, mk_payment_at(args, 2))? {
+                Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
+                Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
+            }
+        }
+    } else if mode == "derive-file" {
+        // Capstone modes: the entropy comes from a mode-600 file, so
+        // it never rides the command line. Only the address prints.
+        let entropy = unhex(std.sys.Fs.read_text(args[1].clone())?)
+        if args[2] == "secp" {
+            provide { secp256k1_sign.Native } {
+                let ctx = secp256k1_sign.Context.open()?
+                defer ctx.close()
+                std.sys.Stdio.write_out("ADDRESS ${secp256k1_sign.address_from_entropy(ctx, entropy)?}\n")?
+            }
+        } else {
+            std.sys.Stdio.write_out("ADDRESS ${xrpl.ed25519_address_from_entropy(entropy)}\n")?
+        }
+    } else if mode == "sign-file" {
+        // Args after the seed file and the algorithm word follow the
+        // payment layout: account, destination, amount, fee,
+        // sequence, flags, lls, dtag, stag, pubkey. The pubkey word
+        // is a placeholder; the signer sets the real key. The blob
+        // prints on one line; the caller files it for the submitter.
+        let entropy = unhex(std.sys.Fs.read_text(args[1].clone())?)
+        if args[2] == "secp" {
+            provide { secp256k1_sign.Native } {
+                let ctx = secp256k1_sign.Context.open()?
+                defer ctx.close()
+                match secp256k1_sign.sign_payment(ctx, entropy, mk_payment_at(args, 3))? {
+                    Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
+                    Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
+                }
+            }
+        } else {
+            match xrpl.sign_ed25519_payment(entropy, mk_payment_at(args, 3)) {
                 Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
                 Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
             }
