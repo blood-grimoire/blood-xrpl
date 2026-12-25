@@ -43,6 +43,12 @@ package-level, so the pure core stays clean.
 
 ## Receipts, piece by piece
 
+One oracle note stands at the head of these receipts.
+Pieces 1 to 5 ran against xrpl-py 5.2.2.
+Batch A ran against xrpl-py 5.2.0.
+This VM carries xrpl-py 5.2.0 today.
+Each section names the version its own runs used.
+
 ### Piece 1 — RIPEMD-160
 
 - Blood tests: 9 of 9 pass. The suite is the published known-answer
