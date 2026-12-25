@@ -50,6 +50,62 @@ test "seed strings round-trip and decode to the same entropy" {
     }
 }
 
+test "x-address encodes and decodes as xrpl-py, tags apart" {
+    let a: str = "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"
+    // No tag, mainnet and testnet.
+    match xaddress_from_classic(a, Option<u32>.None, false) {
+        Option.Some(x) => assert x == "XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJy",
+        Option.None => assert false,
+    }
+    match xaddress_from_classic(a, Option<u32>.None, true) {
+        Option.Some(x) => assert x == "TVEaFCKetjW6AtiWXk85mC2PnAqwjKRGhxqQ1oa8Wf8w7bW",
+        Option.None => assert false,
+    }
+    // Tag 0 is a tag: it encodes apart from no tag.
+    match xaddress_from_classic(a, Option<u32>.Some(0), false) {
+        Option.Some(x) => assert x == "XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjihKnL2E5HUjVRpuy9",
+        Option.None => assert false,
+    }
+    // The max tag.
+    match xaddress_from_classic(a, Option<u32>.Some(4294967295), false) {
+        Option.Some(x) => assert x == "XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjvtWMoBUVwAz5R2fvV",
+        Option.None => assert false,
+    }
+    // Decode returns the parts, tag 0 distinct from no tag.
+    match xaddress_parts("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjihKnL2E5HUjVRpuy9") {
+        Option.Some(p) => {
+            assert p.classic == a
+            assert p.testnet == false
+            match p.tag {
+                Option.Some(t) => assert t == 0,
+                Option.None => assert false,
+            }
+        }
+        Option.None => assert false,
+    }
+    match xaddress_parts("TVEaFCKetjW6AtiWXk85mC2PnAqwjKRGhxqQ1oa8Wf8w7bW") {
+        Option.Some(p) => {
+            assert p.classic == a
+            assert p.testnet == true
+            match p.tag {
+                Option.Some(_) => assert false,
+                Option.None => assert true,
+            }
+        }
+        Option.None => assert false,
+    }
+    // A corrupted X-address refuses.
+    match xaddress_parts("XVK2QZwgpmxgWPnuExsA1CF7cWJ4DjmNf81x2f1EuYdEqJx") {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // A classic address is not an X-address.
+    match xaddress_parts(a) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
+
 test "base58check refuses a corrupted address" {
     match base58check_decode("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX") {
         Option.Some(_) => assert false

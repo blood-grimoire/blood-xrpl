@@ -71,6 +71,115 @@ pub fn classic_address(id: [u8; 20]) -> str {
     base58check_encode(payload)
 }
 
+/// The parts of a decoded X-address: the classic address, the tag
+/// when one stands present, and the network the version bytes name.
+pub struct XAddressParts {
+    pub classic: str
+    pub tag: Option<u32>
+    pub testnet: bool
+}
+
+/// Encodes a classic address as an X-address. The payload stands
+/// 31 bytes in the oracle's form: the two version bytes (mainnet
+/// 0x05 0x44, testnet 0x04 0x93), the 20-byte account ID, a flag
+/// byte, and an 8-byte tag field. Flag 0 marks no tag and the tag
+/// field stands all zero. Flag 1 marks a tag; the tag stands in
+/// the low 4 bytes of the field, little-endian, and the high 4
+/// bytes stand zero. Tag 0 and no tag therefore encode apart and
+/// decode apart, as the oracle keeps them apart. Returns None when
+/// the classic address does not decode.
+pub fn xaddress_from_classic(classic: str, tag: Option<u32>, testnet: bool) -> Option<str> {
+    match base58check_decode(classic) {
+        Option.Some(payload) => {
+            if payload.len() != 21 || payload[0] != 0u8 { return Option<str>.None }
+            let out: Vec<u8> = []
+            if testnet {
+                out.push(0x04u8)
+                out.push(0x93u8)
+            } else {
+                out.push(0x05u8)
+                out.push(0x44u8)
+            }
+            for i in 1..21 { out.push(payload[i]) }
+            match tag {
+                Option.Some(t) => {
+                    out.push(1u8)
+                    let j: u32 = 0
+                    while j < 4 {
+                        out.push(((t >> (j * 8)) & 0xff).to_u8())
+                        j = j + 1
+                    }
+                }
+                Option.None => {
+                    out.push(0u8)
+                    let j: u32 = 0
+                    while j < 4 {
+                        out.push(0u8)
+                        j = j + 1
+                    }
+                }
+            }
+            // The high half of the tag field stands zero either way.
+            let k: u32 = 0
+            while k < 4 {
+                out.push(0u8)
+                k = k + 1
+            }
+            Option<str>.Some(base58check_encode(out))
+        }
+        Option.None => Option<str>.None,
+    }
+}
+
+/// Decodes an X-address into its parts, with the oracle's own
+/// acceptance rules. The checksum must verify and the version
+/// bytes must name a known network. A flag byte of 2 or more
+/// refuses. Flag 1 reads the tag from the low 4 bytes of the tag
+/// field and ignores every byte past them, as the oracle ignores
+/// them. Flag 0 requires the whole 8-byte tag field to stand zero.
+pub fn xaddress_parts(text: str) -> Option<XAddressParts> {
+    match base58check_decode(text) {
+        Option.Some(payload) => {
+            if payload.len() < 23 { return Option<XAddressParts>.None }
+            let testnet: bool = if payload[0] == 0x05u8 && payload[1] == 0x44u8 {
+                false
+            } else if payload[0] == 0x04u8 && payload[1] == 0x93u8 {
+                true
+            } else {
+                return Option<XAddressParts>.None
+            }
+            let flag: u8 = payload[22]
+            if flag >= 2u8 { return Option<XAddressParts>.None }
+            let tag: Option<u32> = if flag == 1u8 {
+                if payload.len() < 27 { return Option<XAddressParts>.None }
+                let t: u32 = 0
+                let j: u32 = 0
+                while j < 4 {
+                    t = t | (payload[23 + j].to_u32() << (j * 8))
+                    j = j + 1
+                }
+                Option<u32>.Some(t)
+            } else {
+                if payload.len() < 31 { return Option<XAddressParts>.None }
+                let j: u64 = 23
+                while j < 31 {
+                    if payload[j] != 0u8 { return Option<XAddressParts>.None }
+                    j = j + 1
+                }
+                Option<u32>.None
+            }
+            let id: [u8; 20] = [0u8; 20]
+            for i in 0..20 { id[i] = payload[2 + i] }
+            Option<XAddressParts>.Some(XAddressParts {
+                classic: classic_address(id),
+                tag: tag,
+                testnet: testnet,
+            })
+        }
+        Option.None => Option<XAddressParts>.None,
+    }
+}
+
 /// Encodes a payload as base58check in the XRPL alphabet.
 /// The checksum is the first 4 bytes of SHA-256 of SHA-256 of the
 /// payload. Leading zero bytes encode as leading copies of the first
