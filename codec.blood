@@ -1,0 +1,212 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// XRPL binary serialization, v1 scope (`namespace xrpl`).
+///
+/// The v1 scope covers exactly one transaction type: Payment, with
+/// native XRP amounts only. IOU amounts stand outside v1. Memos stand
+/// outside v1. Every other transaction type stands outside v1. The
+/// Payment struct below carries no field an out-of-scope input could
+/// hide in, and the entry points return None for the out-of-scope
+/// shapes they can still be handed: an amount at or above 2^62 drops,
+/// an account ID that is not 20 bytes, a signing key that is neither
+/// empty nor 33 bytes. Refusal is a value, never a mangled byte string.
+///
+/// Fields write in canonical order: type code first, field code
+/// second. Length-prefixed fields use the XRPL variable length
+/// encoding. The signing payload is the prefix 0x53545800 plus the
+/// signing form of the fields: SigningPubKey present and empty, no
+/// TxnSignature. The signing hash is SHA-512Half of the payload.
+///
+/// The byte-exact bar is xrpl-py 5.2.2. Tests: `codec_tests.blood`,
+/// plus `crosscheck/codec.py`.
+namespace xrpl;
+
+/// A Payment in codec form. Account and destination are 20-byte
+/// account IDs, not classic addresses. Amounts are drops.
+pub struct Payment {
+    pub account: Vec<u8>
+    pub destination: Vec<u8>
+    pub amount_drops: u64
+    pub fee_drops: u64
+    pub sequence: u32
+    pub flags: u32
+    pub last_ledger_sequence: Option<u32>
+    pub destination_tag: Option<u32>
+    pub source_tag: Option<u32>
+    pub signing_pubkey: Vec<u8>
+    pub txn_signature: Option<Vec<u8>>
+}
+
+/// Serializes the full Payment, TxnSignature included when present.
+/// Returns None when an input stands outside the v1 scope.
+pub fn serialize_payment(p: Payment) -> Option<Vec<u8>> {
+    if !payment_in_scope(p) { return Option<Vec<u8>>.None }
+    Option<Vec<u8>>.Some(write_fields(p, false))
+}
+
+/// The signing payload: 0x53545800 plus the signing form of the
+/// fields. Returns None when an input stands outside the v1 scope.
+pub fn signing_payload(p: Payment) -> Option<Vec<u8>> {
+    if !payment_in_scope(p) { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    out.push(0x53u8)
+    out.push(0x54u8)
+    out.push(0x58u8)
+    out.push(0x00u8)
+    for b in write_fields(p, true) { out.push(b) }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// SHA-512Half of the signing payload: the bytes a signer signs.
+/// Returns None when an input stands outside the v1 scope.
+pub fn signing_hash(p: Payment) -> Option<[u8; 32]> {
+    match signing_payload(p) {
+        Option.Some(payload) => {
+            let digest: [u8; 64] = std.crypto.sha512(payload)
+            let out: [u8; 32] = [0u8; 32]
+            for i in 0..32 { out[i] = digest[i] }
+            Option<[u8; 32]>.Some(out)
+        }
+        Option.None => Option<[u8; 32]>.None
+    }
+}
+
+/// The v1 scope check. True when every field fits the v1 form.
+priv fn payment_in_scope(p: Payment) -> bool {
+    if p.account.len() != 20 { return false }
+    if p.destination.len() != 20 { return false }
+    if p.amount_drops >= (1u64 << 62) { return false }
+    if p.fee_drops >= (1u64 << 62) { return false }
+    if p.signing_pubkey.len() != 0 && p.signing_pubkey.len() != 33 { return false }
+    match p.txn_signature {
+        Option.Some(sig) => { if sig.len() == 0 { return false } }
+        Option.None => {}
+    }
+    true
+}
+
+/// Writes the fields in canonical order. In signing form, the signing
+/// key writes empty and the signature field stays out.
+priv fn write_fields(p: Payment, signing_form: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // (1, 2) TransactionType: UInt16, Payment = 0.
+    write_header(mut out, 1, 2)
+    write_u16(mut out, 0)
+    // (2, 2) Flags: UInt32.
+    write_header(mut out, 2, 2)
+    write_u32(mut out, p.flags)
+    // (2, 3) SourceTag: UInt32, optional.
+    match p.source_tag {
+        Option.Some(tag) => { write_header(mut out, 2, 3); write_u32(mut out, tag) }
+        Option.None => {}
+    }
+    // (2, 4) Sequence: UInt32.
+    write_header(mut out, 2, 4)
+    write_u32(mut out, p.sequence)
+    // (2, 14) DestinationTag: UInt32, optional.
+    match p.destination_tag {
+        Option.Some(tag) => { write_header(mut out, 2, 14); write_u32(mut out, tag) }
+        Option.None => {}
+    }
+    // (2, 27) LastLedgerSequence: UInt32, optional.
+    match p.last_ledger_sequence {
+        Option.Some(lls) => { write_header(mut out, 2, 27); write_u32(mut out, lls) }
+        Option.None => {}
+    }
+    // (6, 1) Amount: STAmount, native.
+    write_header(mut out, 6, 1)
+    write_native_amount(mut out, p.amount_drops)
+    // (6, 8) Fee: STAmount, native.
+    write_header(mut out, 6, 8)
+    write_native_amount(mut out, p.fee_drops)
+    // (7, 3) SigningPubKey: Blob.
+    write_header(mut out, 7, 3)
+    if signing_form {
+        write_vlen(mut out, 0)
+    } else {
+        write_vlen(mut out, p.signing_pubkey.len())
+        for b in p.signing_pubkey { out.push(b) }
+    }
+    // (7, 4) TxnSignature: Blob, never in signing form.
+    if !signing_form {
+        match p.txn_signature {
+            Option.Some(sig) => {
+                write_header(mut out, 7, 4)
+                write_vlen(mut out, sig.len())
+                for b in sig { out.push(b) }
+            }
+            Option.None => {}
+        }
+    }
+    // (8, 1) Account: AccountID.
+    write_header(mut out, 8, 1)
+    write_vlen(mut out, p.account.len())
+    for b in p.account { out.push(b) }
+    // (8, 3) Destination: AccountID.
+    write_header(mut out, 8, 3)
+    write_vlen(mut out, p.destination.len())
+    for b in p.destination { out.push(b) }
+    out
+}
+
+/// Writes a field header. A code below 16 packs into the lead byte;
+/// a larger code spills into the following byte.
+priv fn write_header(mut out: Vec<u8>, type_code: u32, field_code: u32) {
+    if type_code < 16 && field_code < 16 {
+        out.push((type_code * 16 + field_code).to_u8())
+    } else if type_code < 16 {
+        out.push((type_code * 16).to_u8())
+        out.push(field_code.to_u8())
+    } else if field_code < 16 {
+        out.push(field_code.to_u8())
+        out.push(type_code.to_u8())
+    } else {
+        out.push(0u8)
+        out.push(type_code.to_u8())
+        out.push(field_code.to_u8())
+    }
+}
+
+/// Writes the variable length encoding of a length.
+priv fn write_vlen(mut out: Vec<u8>, len: u64) {
+    if len < 193 {
+        out.push(len.to_u8())
+    } else if len <= 12480 {
+        let v: u64 = len - 193
+        out.push((193 + v / 256).to_u8())
+        out.push((v % 256).to_u8())
+    } else {
+        let v: u64 = len - 12481
+        out.push((241 + v / 65536).to_u8())
+        out.push(((v / 256) % 256).to_u8())
+        out.push((v % 256).to_u8())
+    }
+}
+
+/// Writes a UInt16 big-endian.
+priv fn write_u16(mut out: Vec<u8>, v: u32) {
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push((v & 0xff).to_u8())
+}
+
+/// Writes a UInt32 big-endian.
+priv fn write_u32(mut out: Vec<u8>, v: u32) {
+    out.push(((v >> 24) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push((v & 0xff).to_u8())
+}
+
+/// Writes a native STAmount: 8 bytes. The top bit stays clear for a
+/// native amount. The second bit stands set for a positive amount.
+/// The remaining 62 bits hold the drop count.
+priv fn write_native_amount(mut out: Vec<u8>, drops: u64) {
+    let bits: u64 = drops
+    if drops > 0 { bits = bits | (1u64 << 62) }
+    let i: u32 = 0
+    while i < 8 {
+        out.push(((bits >> ((7 - i) * 8)) & 0xff).to_u8())
+        i = i + 1
+    }
+}

@@ -1,0 +1,103 @@
+/// Tests for XRPL serialization, v1 scope. The expected byte strings
+/// come from xrpl-py 5.2.2 over fixed Payments. `crosscheck/codec.py`
+/// regenerates the corpus from xrpl-py live and compares the driver
+/// output across five Payments.
+namespace xrpl;
+
+fn c_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn c_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(c_nibble(s.byte(i)) * 16u8 + c_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+fn c_plain() -> Payment {
+    Payment {
+        account: c_bytes("a8683dc013f856accdd629e0730e9fbb707d0d1b"),
+        destination: c_bytes("629ccc144ac8464561f11d8870a57dc376a0d191"),
+        amount_drops: 1000000,
+        fee_drops: 10,
+        sequence: 792278,
+        flags: 0x80000000,
+        last_ledger_sequence: Option<u32>.None,
+        destination_tag: Option<u32>.None,
+        source_tag: Option<u32>.None,
+        signing_pubkey: [],
+        txn_signature: Option<Vec<u8>>.None,
+    }
+}
+
+test "plain payment serializes byte for byte as xrpl-py" {
+    match serialize_payment(c_plain()) {
+        Option.Some(bytes) => assert std.enc.hex_str(bytes) == "120000228000000024000c16d66140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+        Option.None => assert false
+    }
+    match signing_payload(c_plain()) {
+        Option.Some(bytes) => assert std.enc.hex_str(bytes) == "53545800120000228000000024000c16d66140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+        Option.None => assert false
+    }
+}
+
+test "tagged payment serializes byte for byte as xrpl-py" {
+    let p = Payment {
+        account: c_bytes("a8683dc013f856accdd629e0730e9fbb707d0d1b"),
+        destination: c_bytes("629ccc144ac8464561f11d8870a57dc376a0d191"),
+        amount_drops: 1000000,
+        fee_drops: 10,
+        sequence: 792278,
+        flags: 0x80000000,
+        last_ledger_sequence: Option<u32>.Some(792400),
+        destination_tag: Option<u32>.Some(12345),
+        source_tag: Option<u32>.Some(678),
+        signing_pubkey: [],
+        txn_signature: Option<Vec<u8>>.None,
+    }
+    match serialize_payment(p) {
+        Option.Some(bytes) => assert std.enc.hex_str(bytes) == "120000228000000023000002a624000c16d62e00003039201b000c17506140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+        Option.None => assert false
+    }
+}
+
+test "out-of-scope shapes refuse with None, never mangled bytes" {
+    let big = Payment {
+        account: c_bytes("a8683dc013f856accdd629e0730e9fbb707d0d1b"),
+        destination: c_bytes("629ccc144ac8464561f11d8870a57dc376a0d191"),
+        amount_drops: 4611686018427387904,
+        fee_drops: 10,
+        sequence: 1,
+        flags: 0,
+        last_ledger_sequence: Option<u32>.None,
+        destination_tag: Option<u32>.None,
+        source_tag: Option<u32>.None,
+        signing_pubkey: [],
+        txn_signature: Option<Vec<u8>>.None,
+    }
+    match serialize_payment(big) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    let short_account = Payment {
+        account: c_bytes("a8683dc013f856accdd629e0730e9fbb707d0"),
+        destination: c_bytes("629ccc144ac8464561f11d8870a57dc376a0d191"),
+        amount_drops: 1000,
+        fee_drops: 10,
+        sequence: 1,
+        flags: 0,
+        last_ledger_sequence: Option<u32>.None,
+        destination_tag: Option<u32>.None,
+        source_tag: Option<u32>.None,
+        signing_pubkey: [],
+        txn_signature: Option<Vec<u8>>.None,
+    }
+    match signing_payload(short_account) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}

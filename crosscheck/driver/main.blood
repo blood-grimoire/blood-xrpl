@@ -9,6 +9,8 @@ namespace xrpl_driver
 //   ripemd160 <hex>            digest of the hex-decoded input
 //   ripemd160-fill <count>     digest of <count> copies of byte 0x61
 //   derive <entropy-hex>       Ed25519 derivation chain, labeled lines
+//   payment <acct> <dest> <amount> <fee> <seq> <flags> <lls> <dtag>
+//           <stag> <pubkey-hex>  serialization lines (-1 = field absent)
 
 fn nibble(c: u8) -> u8 {
     if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
@@ -22,6 +24,26 @@ fn unhex(s: str) -> Vec<u8> {
         i = i + 2
     }
     out
+}
+
+fn mk_payment(args: Vec<str>) -> xrpl.Payment {
+    xrpl.Payment {
+        account: unhex(args[1].clone()),
+        destination: unhex(args[2].clone()),
+        amount_drops: parse_u64(args[3].clone()),
+        fee_drops: parse_u64(args[4].clone()),
+        sequence: parse_u64(args[5].clone()).to_u32(),
+        flags: parse_u64(args[6].clone()).to_u32(),
+        last_ledger_sequence: parse_opt(args[7].clone()),
+        destination_tag: parse_opt(args[8].clone()),
+        source_tag: parse_opt(args[9].clone()),
+        signing_pubkey: unhex(args[10].clone()),
+        txn_signature: Option<Vec<u8>>.None,
+    }
+}
+
+fn parse_opt(s: str) -> Option<u32> {
+    if s == "-1" { Option<u32>.None } else { Option<u32>.Some(parse_u64(s).to_u32()) }
 }
 
 fn parse_u64(s: str) -> u64 {
@@ -51,6 +73,19 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
         std.sys.Stdio.write_out("ADDRESS ${xrpl.ed25519_address_from_entropy(entropy)}\n")?
         std.sys.Stdio.write_out("SEED_ED25519 ${xrpl.encode_ed25519_seed(entropy)}\n")?
         std.sys.Stdio.write_out("SEED_FAMILY ${xrpl.encode_family_seed(entropy)}\n")?
+    } else if mode == "payment" {
+        match xrpl.serialize_payment(mk_payment(args)) {
+            Option.Some(bytes) => std.sys.Stdio.write_out("SERIALIZED ${std.enc.hex_str(bytes)}\n")?
+            Option.None => std.sys.Stdio.write_out("SERIALIZED REFUSED\n")?
+        }
+        match xrpl.signing_payload(mk_payment(args)) {
+            Option.Some(bytes) => std.sys.Stdio.write_out("SIGNING_PAYLOAD ${std.enc.hex_str(bytes)}\n")?
+            Option.None => std.sys.Stdio.write_out("SIGNING_PAYLOAD REFUSED\n")?
+        }
+        match xrpl.signing_hash(mk_payment(args)) {
+            Option.Some(h) => std.sys.Stdio.write_out("SIGNING_HASH ${std.enc.hex_str(h)}\n")?
+            Option.None => std.sys.Stdio.write_out("SIGNING_HASH REFUSED\n")?
+        }
     } else if mode == "ripemd160-fill" {
         let count = parse_u64(args[1].clone())
         let data: Vec<u8> = []
