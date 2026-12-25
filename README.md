@@ -19,10 +19,19 @@ full pipeline from entropy to a submitted blob.
 ## Layout
 
 - `ripemd160.blood` — piece 1, RIPEMD-160 in pure Blood.
-- `keys.blood` — piece 2, key derivation and account IDs.
+- `keys.blood` — piece 2, key derivation and account IDs. Batch A
+  adds the X-address codec.
 - `codec.blood` — piece 3, Payment serialization, v1 scope.
+  Batch A adds memos and the transaction ID hash.
 - `sign.blood` — piece 4, Ed25519 signing glue.
 - `secp256k1-sign/` — piece 5, the secp256k1 signing companion.
+- `amounts.blood` — Batch A, the STAmount forms: native, IOU, and
+  the MPT refusal, with the currency codec the oracle defines
+  inside its amount code.
+- `types.blood` — Batch A, the remaining core types and PathSet.
+- `decode.blood` — Batch A, binary decoding back into fields.
+- `fields.blood` — generated from the oracle definitions by
+  `crosscheck/gen_fields.py`. Do not edit by hand.
 - `crosscheck/` — the Python agreement checks and their driver.
 - `upstream/NOTE.md` — the two deltas prepared for anomalyco.
   Nothing is submitted.
@@ -55,6 +64,8 @@ package-level, so the pure core stays clean.
 - Scope: Payment only. Native XRP amounts only. IOU amounts,
   memos, and other transaction types are out. The codec returns
   None for out-of-scope input. It refuses loudly. It never mangles.
+  Batch A extends this scope on two points: the IOU amount form
+  stands in `amounts.blood`, and memos write. See Batch A below.
 - Blood tests: 3 of 3 pass. Both refusal cases sit in the suite.
 - Cross-check: 15 of 15 fields agree across 5 Payments, byte for
   byte. The comparison covers the full serialization, the signing
@@ -110,6 +121,90 @@ package-level, so the pure core stays clean.
 - Secret handling, stated plainly: secret bytes leave the Blood
   capability jail inside native calls. Blood does not sandbox
   foreign C code. The wrapper does not wipe Blood-side buffers.
+
+## Batch A — codec completion core
+
+The exsanguination map's first batch. The codec learns to read,
+the amount form completes, and the small codecs land. The oracle
+throughout is xrpl-py 5.2.0. The lane boundary stands: no spell
+gains a signer from this batch. The Communion battery still
+stands at 0 of 12. Blood tests at the repo root: 37 of 37 pass.
+Lint reports 0 findings.
+
+### Item 1 — Binary decode
+
+- `decode.blood` reads a serialized blob back into fields for
+  every type the codec writes, plus Hash128, Hash192, Int32,
+  PathSet, and Vector256. The Number type and the MPT amount form
+  refuse, and any fault refuses the whole blob.
+- Re-encoding a decoded blob returns the input bytes.
+- Cross-check: 161 of 161 rendered lines agree across 14 fixture
+  blobs, re-encodes byte-identical. The corpus covers the native
+  Payments, IOU forms, a TrustSet, an OfferCreate, three memo
+  shapes, an InvoiceID Payment, a Paths Payment, and both
+  capstone blobs.
+- One known render divergence, stated plainly: LedgerEntryType
+  renders as a number here and as a name in the oracle. Ledger
+  entry blobs stand outside this batch's corpus.
+
+### Item 2 — IOU amount form
+
+- `amounts.blood` writes and reads the IOU form: the XRPL float
+  (sign bit, exponent biased by 97, 16-digit canonical mantissa),
+  the 20-byte currency form, and the 20-byte issuer. Zero,
+  negative, and precision edge cases follow the oracle's rules,
+  including its refusals.
+- Cross-check: 293 of 293 fields agree across 43 encode cases and
+  33 decode words.
+- The MPT amount form refuses in both directions. It is a
+  different instrument and stands outside this batch.
+
+### Item 3 — STArray and nested STObject, with memos
+
+- The Payment gains a Memos array, written through the generic
+  array and object machinery. A memo part past the variable
+  length limit refuses in scope.
+- The memo-bearing fixture matches xrpl-py byte for byte in the
+  Blood tests. The decode corpus reads the same fixtures back.
+
+### Item 4 — Remaining core types
+
+- UInt64 writes 8 big-endian bytes and renders as the oracle's
+  16-character hex string. Int32 refuses outside the signed
+  32-bit range, as the oracle refuses. Hash128, Hash192, and
+  Hash256 stand as exact-length rules; no length prefix rides
+  them. Currency stands in `amounts.blood`, where the oracle
+  defines it.
+- PathSet is scoped down on purpose, stated plainly: this batch
+  moves the wire shape only — steps, parts, the 0xFF separator
+  between paths, the 0x00 set end. Path computation, ordering
+  rules, and step semantics stand outside the package. The
+  separator names in the wild run the other way; both production
+  codecs write the shape this code writes, and the codecs win.
+- Cross-check: 81 of 81 fields agree, PathSet round trips
+  included.
+
+### Item 5 — Transaction ID hash
+
+- `tx_id` hashes the prefix 0x54584E00 plus the signed blob with
+  SHA-512Half.
+- Cross-check: 4 of 4 transaction IDs agree. Two are the capstone
+  blobs against their ledger-recorded hashes. Two are fresh
+  oracle-signed payments against `Transaction.get_hash()`.
+
+### Item 6 — X-address codec
+
+- `keys.blood` gains `xaddress_from_classic` and `xaddress_parts`.
+- A finding rides with the item, on the record: the oracle writes
+  a 31-byte payload every time — version bytes, account ID, flag
+  byte, and an 8-byte tag field with the tag in the low 4 bytes.
+  The compact 23 and 27-byte forms in the wild are not what the
+  oracle writes. Decode mirrors the oracle's acceptance: flag 1
+  ignores bytes past the tag, flag 0 requires the tag field all
+  zero, flag 2 or more refuses.
+- Cross-check: 103 of 103 fields agree across 20 encode cases,
+  3 edge accepts, and 7 refusals. Tag 0 and no tag stay distinct
+  in both implementations, on both networks.
 
 ## Capstone — Blood runs the whole pipeline
 
