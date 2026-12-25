@@ -60,7 +60,7 @@ fn parse_u64(s: str) -> u64 {
     n
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, secp256k1_sign.SignError } {
     let args = std.os.args()
     let mode = args[0].clone()
     if mode == "ripemd160" {
@@ -101,6 +101,30 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
         match xrpl.sign_ed25519_payment(entropy, mk_payment_at(args, 2)) {
             Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
             Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
+        }
+    } else if mode == "derive-secp" {
+        let entropy = unhex(args[1].clone())
+        provide { secp256k1_sign.Native } {
+            let ctx = secp256k1_sign.Context.open()?
+            defer ctx.close()
+            let secret = secp256k1_sign.account_private(ctx, entropy)?
+            let pub = secp256k1_sign.account_public(ctx, entropy)?
+            std.sys.Stdio.write_out("PRIVATE ${std.enc.hex_str(secret)}\n")?
+            std.sys.Stdio.write_out("PUBLIC ${std.enc.hex_str(pub)}\n")?
+            std.sys.Stdio.write_out("ADDRESS ${secp256k1_sign.address_from_entropy(ctx, entropy)?}\n")?
+            std.sys.Stdio.write_out("SEED_FAMILY ${xrpl.encode_family_seed(entropy)}\n")?
+        }
+    } else if mode == "sign-secp" {
+        let entropy = unhex(args[1].clone())
+        provide { secp256k1_sign.Native } {
+            let ctx = secp256k1_sign.Context.open()?
+            defer ctx.close()
+            let pub = secp256k1_sign.account_public(ctx, entropy)?
+            std.sys.Stdio.write_out("PUBLIC_KEY ${std.enc.hex_str(pub)}\n")?
+            match secp256k1_sign.sign_payment(ctx, entropy, mk_payment_at(args, 2))? {
+                Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
+                Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
+            }
         }
     } else if mode == "ripemd160-fill" {
         let count = parse_u64(args[1].clone())

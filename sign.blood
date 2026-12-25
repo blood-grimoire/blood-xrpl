@@ -51,7 +51,7 @@ pub fn sign_ed25519_payment(entropy: [u8], p: Payment) -> Option<Vec<u8>> requir
     let pub: [u8; 32] = std.crypto.ed25519_public(seed32)
     let spk: Vec<u8> = ed25519_signing_pubkey(pub)
     let keyed: Payment = with_signing_key(p, move spk)
-    match signing_payload(keyed.clone()) {
+    match signing_payload(keyed) {
         Option.Some(payload) => {
             let sig: [u8; 64] = std.crypto.ed25519_sign_slice(seed32, payload)
             let sigv: Vec<u8> = []

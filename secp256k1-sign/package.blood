@@ -1,0 +1,52 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change. Upstream `bitcoin-core/secp256k1` is maintained separately; these Blood bindings are unaudited.
+///
+/// `secp256k1-sign`: the Blood Grimoire court's companion to Anomaly's
+/// `pkg/secp256k1`. It mirrors that package's structure and extends the
+/// FFI surface with the signing symbols the upstream package does not
+/// bind: `secp256k1_ec_seckey_verify`, `secp256k1_ec_pubkey_create`,
+/// and `secp256k1_ecdsa_sign`, plus `secp256k1_context_randomize`.
+///
+/// The preferred home for this delta is upstream; `upstream/NOTE.md`
+/// in the parent repo describes the pull request shape. This package
+/// is the fallback home, kept package-shaped on purpose.
+///
+/// LAB-GRADE ONLY. Secret key material leaves the Blood capability
+/// jail while it sits in native calls. Blood does not sandbox foreign
+/// C code. The library does not wipe Blood-side buffers. No real key
+/// goes near this package. Throwaway testnet keys only.
+Package {
+    name: "secp256k1-sign"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "xrpl", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "secp256k1_context_create",
+            "secp256k1_context_destroy",
+            "secp256k1_context_randomize",
+            "secp256k1_ec_seckey_verify",
+            "secp256k1_ec_pubkey_create",
+            "secp256k1_ec_pubkey_serialize",
+            "secp256k1_ecdsa_sign",
+            "secp256k1_ecdsa_signature_serialize_der",
+            "secp256k1_ecdsa_signature_normalize",
+            "secp256k1_ecdsa_verify",
+        ]
+        linux: Link {
+            libs: ["secp256k1"]
+        }
+        macos: Link {
+            libs: ["secp256k1"]
+        }
+        windows: Link {
+            libs: ["libsecp256k1"]
+        }
+    }
+    batches: [
+        Batch { name: "secp256k1-sign", include: ["secp256k1-sign/*.blood"], exclude: ["secp256k1-sign/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["secp256k1-sign/*_tests.blood"] }
+    ]
+}

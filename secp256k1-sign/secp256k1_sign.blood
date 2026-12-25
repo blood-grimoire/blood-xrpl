@@ -1,0 +1,289 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change. Upstream `bitcoin-core/secp256k1` is maintained separately; these Blood bindings are unaudited.
+///
+/// Safe Blood API over the signing side of `libsecp256k1`
+/// (`namespace secp256k1_sign`), plus the XRPL secp256k1 account
+/// derivation and Payment signing glue.
+///
+/// Signing facts:
+/// - The nonce function is the library default, RFC 6979. XRPL
+///   requires deterministic signatures; the default is the choice.
+/// - Every signature is normalized to low-S before it leaves this
+///   file, and the normalized signature is verified against the
+///   public key before it returns. A signature that fails the
+///   self-check fails the call instead.
+/// - The output form is DER, the form XRPL carries in TxnSignature.
+///
+/// Secret handling, stated plainly:
+/// - Secret bytes cross into native code. Blood does not sandbox
+///   foreign C code, and the capability jail does not apply inside
+///   the library.
+/// - Blood-side secret buffers are not wiped by this wrapper.
+/// - Lab-grade only: throwaway testnet keys only.
+namespace secp256k1_sign;
+
+/// Failures of the signing wrapper. Every failure is a value the
+/// caller sees; no failure path returns a partial signature.
+@derive(Copy)
+pub enum SignError {
+    /// `secp256k1_context_create` returned `NULL`.
+    ContextInitFailed,
+    /// A byte input had an unexpected length.
+    InvalidLength,
+    /// The secret key is zero or at or above the curve order.
+    InvalidSecret,
+    /// The native sign call refused its inputs.
+    SignFailed,
+    /// The native serialize call refused its inputs.
+    SerializeFailed,
+    /// The normalized signature failed the wrapper self-check.
+    VerifyFailed,
+}
+
+/// The secp256k1 curve order n, big-endian.
+priv const CURVE_ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b,
+    0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+]
+
+/// Opens a combined sign-and-verify context.
+/// Release the returned linear `Context` once with [[Context.close]].
+pub fn Context.open() -> Context needs { Native } fails { SignError } {
+    match Native.context_create(CONTEXT_FLAG_SIGN_VERIFY) {
+        .Some(ctx) => ctx,
+        .None => fail SignError.ContextInitFailed,
+    }
+}
+
+/// Destroys a context opened with [[Context.open]].
+pub fn Context.close(move ctx: Context) needs { Native } {
+    Native.context_destroy(ctx)
+    let Context { raw } = ctx
+    let _ = raw
+}
+
+/// The 33-byte compressed public key of a 32-byte secret key.
+/// The secret is validated by the library before any use.
+pub fn public_key(ctx: Context, seckey: [u8]) -> [u8; 33] needs { Native } fails { SignError } {
+    let raw = public_key_raw(ctx, seckey)?
+    let out: [u8; 33] = [0u8; 33]
+    let out_len: std.ffi.CSize = std.ffi.CSize.from_u64(33)
+    let rc = Native.ec_pubkey_serialize(ctx, mut out[0..33], mut out_len, raw[0..64], EC_FLAG_COMPRESSED)
+    if rc != 1i32 || out_len.to_u64() != 33 { fail SignError.SerializeFailed }
+    out
+}
+
+/// Signs a 32-byte message hash with a 32-byte secret key and
+/// returns the DER-encoded signature, normalized to low-S and
+/// self-verified. The digest is signed as given; this function
+/// hashes nothing.
+pub fn sign_hash(ctx: Context, msghash: [u8], seckey: [u8]) -> Vec<u8> needs { Native } fails { SignError } {
+    if msghash.len != 32 { fail SignError.InvalidLength }
+    let pub_raw = public_key_raw(ctx, seckey)?
+    let sig: [u8; 64] = [0u8; 64]
+    let rc = Native.ecdsa_sign(ctx, mut sig[0..64], msghash, seckey, Option<[u8]>.None, Option<[u8]>.None)
+    if rc != 1i32 { fail SignError.SignFailed }
+    let low: [u8; 64] = [0u8; 64]
+    let nrc = Native.ecdsa_signature_normalize(ctx, mut low[0..64], sig[0..64])
+    if nrc < 0i32 { fail SignError.SignFailed }
+    if Native.ecdsa_verify(ctx, low[0..64], msghash, pub_raw[0..64]) != 1i32 { fail SignError.VerifyFailed }
+    let out: [u8; 72] = [0u8; 72]
+    let out_len: std.ffi.CSize = std.ffi.CSize.from_u64(72)
+    let src = Native.ecdsa_signature_serialize_der(ctx, mut out[0..72], mut out_len, low[0..64])
+    if src != 1i32 { fail SignError.SerializeFailed }
+    let result: Vec<u8> = []
+    let i: u64 = 0
+    while i < out_len.to_u64() {
+        result.push(out[i])
+        i = i + 1
+    }
+    result
+}
+
+/// The opaque 64-byte parsed public key of a validated secret key.
+priv fn public_key_raw(ctx: Context, seckey: [u8]) -> [u8; 64] needs { Native } fails { SignError } {
+    if seckey.len != 32 { fail SignError.InvalidLength }
+    if Native.ec_seckey_verify(ctx, seckey) != 1i32 { fail SignError.InvalidSecret }
+    let raw: [u8; 64] = [0u8; 64]
+    if Native.ec_pubkey_create(ctx, mut raw[0..64], seckey) != 1i32 { fail SignError.InvalidSecret }
+    raw
+}
+
+// ---------------------------------------------------------------------
+// XRPL secp256k1 account derivation, exactly as xrpl-py 5.2.2 runs it.
+//
+// Root pass: the first sequence counter whose SHA-512Half of
+// (entropy || counter) is a valid secret becomes the root secret.
+// Mid pass: the same search over (root public key || four zero bytes
+// || counter). The account secret is (root + mid) mod n. The account
+// public key is the account secret's key, which equals the point sum
+// of the root and mid public keys.
+// ---------------------------------------------------------------------
+
+/// The XRPL account secret key derived from 16 bytes of seed entropy.
+pub fn account_private(ctx: Context, entropy: [u8]) -> [u8; 32] needs { Native } fails { SignError } {
+    if entropy.len != 16 { fail SignError.InvalidLength }
+    let root = derive_secret(entropy)
+    let root_pub = public_key(ctx, root)?
+    let mid_prefix: Vec<u8> = []
+    for i in 0..33 { mid_prefix.push(root_pub[i]) }
+    for i in 0..4 { mid_prefix.push(0u8) }
+    let mid = derive_secret(mid_prefix)
+    add_mod_order(root, mid)
+}
+
+/// The 33-byte compressed XRPL account public key of the entropy.
+pub fn account_public(ctx: Context, entropy: [u8]) -> [u8; 33] needs { Native } fails { SignError } {
+    let secret = account_private(ctx, entropy)?
+    public_key(ctx, secret)?
+}
+
+/// The classic address of the XRPL secp256k1 account of the entropy.
+pub fn address_from_entropy(ctx: Context, entropy: [u8]) -> str needs { Native } fails { SignError } {
+    let pub = account_public(ctx, entropy)?
+    let spk: Vec<u8> = []
+    for i in 0..33 { spk.push(pub[i]) }
+    xrpl.classic_address(xrpl.account_id(spk))
+}
+
+/// Signs a Payment with the XRPL secp256k1 account of the entropy
+/// and returns the fully signed blob. The signed digest is
+/// SHA-512Half of the signing payload, the XRPL ECDSA rule. Returns
+/// None when the Payment stands outside the codec v1 scope.
+pub fn sign_payment(ctx: Context, entropy: [u8], p: xrpl.Payment) -> Option<Vec<u8>> needs { Native } fails { SignError } {
+    let secret = account_private(ctx, entropy)?
+    let pub = public_key(ctx, secret)?
+    let spk: Vec<u8> = []
+    for i in 0..33 { spk.push(pub[i]) }
+    let keyed = xrpl_payment_with_key(p, move spk)
+    match xrpl.signing_payload(keyed) {
+        Option.Some(payload) => {
+            let digest: [u8; 64] = std.crypto.sha512(payload)
+            let hash: Vec<u8> = []
+            for i in 0..32 { hash.push(digest[i]) }
+            let der = sign_hash(ctx, hash, secret)?
+            let signed = xrpl.Payment {
+                account: keyed.account.clone(),
+                destination: keyed.destination.clone(),
+                amount_drops: keyed.amount_drops,
+                fee_drops: keyed.fee_drops,
+                sequence: keyed.sequence,
+                flags: keyed.flags,
+                last_ledger_sequence: keyed.last_ledger_sequence,
+                destination_tag: keyed.destination_tag,
+                source_tag: keyed.source_tag,
+                signing_pubkey: keyed.signing_pubkey.clone(),
+                txn_signature: Option<Vec<u8>>.Some(der),
+            }
+            xrpl.serialize_payment(signed)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// The first valid secret from the sequence search over a prefix:
+/// SHA-512Half of (prefix || counter as u32 big-endian), counting up
+/// from zero, valid when nonzero and below the curve order.
+priv fn derive_secret(prefix: [u8]) -> [u8; 32] {
+    let seq: u32 = 0
+    while seq < 4294967295 {
+        let input: Vec<u8> = []
+        for i in 0..prefix.len() { input.push(prefix[i]) }
+        input.push(((seq >> 24) & 0xff).to_u8())
+        input.push(((seq >> 16) & 0xff).to_u8())
+        input.push(((seq >> 8) & 0xff).to_u8())
+        input.push((seq & 0xff).to_u8())
+        let digest: [u8; 64] = std.crypto.sha512(input)
+        let cand: [u8; 32] = [0u8; 32]
+        for i in 0..32 { cand[i] = digest[i] }
+        if secret_valid(cand) { return cand }
+        seq = seq + 1
+    }
+    // A valid candidate fails to appear in the full counter range
+    // with probability below 2^-100. This line cannot be reached in
+    // practice; it exists so the function has a bottom.
+    [0u8; 32]
+}
+
+/// True when the candidate is nonzero and below the curve order.
+/// Equality with the order is not below it, and stays invalid.
+priv fn secret_valid(cand: [u8; 32]) -> bool {
+    let nonzero = false
+    let cmp: i32 = 0
+    for i in 0..32 {
+        if cand[i] != 0u8 { nonzero = true }
+        if cmp == 0 {
+            if cand[i] < CURVE_ORDER[i] { cmp = -1 }
+            if cand[i] > CURVE_ORDER[i] { cmp = 1 }
+        }
+    }
+    nonzero && cmp < 0
+}
+
+/// (a + b) mod n for two 32-byte secrets below n. The sum stays
+/// below 2n, so one conditional subtraction settles it.
+priv fn add_mod_order(a: [u8; 32], b: [u8; 32]) -> [u8; 32] {
+    let sum: [u8; 33] = [0u8; 33]
+    let carry: u32 = 0
+    let i: u32 = 32
+    while i > 0 {
+        let idx = i - 1
+        let total: u32 = a[idx].to_u32() + b[idx].to_u32() + carry
+        sum[i] = (total & 0xff).to_u8()
+        carry = total >> 8
+        i = i - 1
+    }
+    sum[0] = carry.to_u8()
+    // Compare the 33-byte sum against n in a 33-byte frame.
+    let ge = true
+    let decided = false
+    let j: u32 = 0
+    while j < 33 {
+        let nb: u8 = if j == 0 { 0u8 } else { CURVE_ORDER[j - 1] }
+        if !decided {
+            if sum[j] < nb { ge = false; decided = true }
+            if sum[j] > nb { ge = true; decided = true }
+        }
+        j = j + 1
+    }
+    let out: [u8; 32] = [0u8; 32]
+    if ge {
+        let borrow: u32 = 0
+        let k: u32 = 32
+        while k > 0 {
+            let idx = k - 1
+            let av: u32 = sum[k].to_u32()
+            let bv: u32 = CURVE_ORDER[idx].to_u32() + borrow
+            if av >= bv {
+                out[idx] = (av - bv).to_u8()
+                borrow = 0
+            } else {
+                out[idx] = (av + 256 - bv).to_u8()
+                borrow = 1
+            }
+            k = k - 1
+        }
+    } else {
+        for m in 0..32 { out[m] = sum[m + 1] }
+    }
+    out
+}
+
+/// A copy of the Payment carrying the given signing public key.
+priv fn xrpl_payment_with_key(p: xrpl.Payment, move spk: Vec<u8>) -> xrpl.Payment {
+    xrpl.Payment {
+        account: p.account.clone(),
+        destination: p.destination.clone(),
+        amount_drops: p.amount_drops,
+        fee_drops: p.fee_drops,
+        sequence: p.sequence,
+        flags: p.flags,
+        last_ledger_sequence: p.last_ledger_sequence,
+        destination_tag: p.destination_tag,
+        source_tag: p.source_tag,
+        signing_pubkey: spk,
+        txn_signature: p.txn_signature.clone(),
+    }
+}

@@ -1,0 +1,108 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change. Upstream `bitcoin-core/secp256k1` is maintained separately; these Blood bindings are unaudited.
+///
+/// Narrow C-ABI bindings to bitcoin-core `libsecp256k1`, signing side
+/// (`namespace secp256k1_sign`).
+///
+/// Trust boundary:
+/// - Linking this package runs trusted native code from `libsecp256k1`
+///   (`allow_ffi: true` in downstream `Dep` / `Grant`); Blood does not
+///   sandbox foreign C code.
+/// - All raw operations below are `priv fn` so callers reach
+///   `libsecp256k1` only through the validated, length-checked Blood
+///   API in `secp256k1_sign.blood`.
+/// - `ecdsa_sign` binds with two null pointer arguments. A null nonce
+///   function pointer selects the library default, which is the
+///   RFC 6979 deterministic nonce function. XRPL requires
+///   deterministic signatures, so the default is the correct choice.
+///   A null extra-entropy pointer adds no extra entropy. The nulls
+///   travel through the nullable-buffer pattern (`@ptr` with
+///   `Option<[u8]>`, `.None` at the call). A `std.ffi.Ptr.null()`
+///   argument traps in the FFI marshalling instead; a scratch build
+///   settled that on 2026-12-25, and the nullable form is the one
+///   that runs.
+namespace secp256k1_sign;
+
+/// `SECP256K1_CONTEXT_SIGN | SECP256K1_CONTEXT_VERIFY` (0x0301).
+/// The wrapper opens one combined context for signing and verifying.
+/// The bit layout comes from `secp256k1.h`: the context type bit is
+/// bit 0, the verify bit is bit 8, and the sign bit is bit 9, so
+/// VERIFY is 0x0101, SIGN is 0x0201, and the pair is 0x0301. The gap
+/// spec named 0x0102 as the sign flag; that value is in fact
+/// `SECP256K1_EC_COMPRESSED`. The header and a C control run settle
+/// the question, and this file follows them.
+priv const CONTEXT_FLAG_SIGN_VERIFY: u32 = 0x0301u32
+
+/// `SECP256K1_EC_COMPRESSED = (1 << 1) | (1 << 8)` (0x0102).
+priv const EC_FLAG_COMPRESSED: u32 = 0x0102u32
+
+/// Opaque linear handle owning a dynamically allocated
+/// `secp256k1_context *`. Open with [[Context.open]] and release once
+/// with [[Context.close]].
+@repr(transparent)
+pub linear struct Context {
+    priv raw: u64,
+}
+
+/// Narrow `extern service` binding the context, secret-key, and
+/// signing symbols of `libsecp256k1`, plus the DER serializer, the
+/// low-S normalizer, and verification for wrapper self-checks.
+///
+/// Wire `provide { secp256k1_sign.Native }` at a program root or test.
+pub shareable extern service Native {
+    priv fn context_create(flags: u32) -> Option<Context> = "secp256k1_context_create";
+    priv fn context_destroy(ctx: Context) = "secp256k1_context_destroy";
+
+    priv fn context_randomize(
+        ctx: Context,
+        @ptr seed32: [u8],
+    ) -> i32 = "secp256k1_context_randomize";
+
+    priv fn ec_seckey_verify(
+        ctx: Context,
+        @ptr seckey: [u8],
+    ) -> i32 = "secp256k1_ec_seckey_verify";
+
+    priv fn ec_pubkey_create(
+        ctx: Context,
+        @ptr mut pubkey: [u8],
+        @ptr seckey: [u8],
+    ) -> i32 = "secp256k1_ec_pubkey_create";
+
+    priv fn ec_pubkey_serialize(
+        ctx: Context,
+        @ptr mut output: [u8],
+        mut outputlen: std.ffi.CSize,
+        @ptr pubkey: [u8],
+        flags: u32,
+    ) -> i32 = "secp256k1_ec_pubkey_serialize";
+
+    priv fn ecdsa_sign(
+        ctx: Context,
+        @ptr mut sig: [u8],
+        @ptr msghash32: [u8],
+        @ptr seckey: [u8],
+        @ptr nonce_fp: Option<[u8]>,
+        @ptr ndata: Option<[u8]>,
+    ) -> i32 = "secp256k1_ecdsa_sign";
+
+    priv fn ecdsa_signature_serialize_der(
+        ctx: Context,
+        @ptr mut output: [u8],
+        mut outputlen: std.ffi.CSize,
+        @ptr sig: [u8],
+    ) -> i32 = "secp256k1_ecdsa_signature_serialize_der";
+
+    priv fn ecdsa_signature_normalize(
+        ctx: Context,
+        @ptr mut sigout: [u8],
+        @ptr sigin: [u8],
+    ) -> i32 = "secp256k1_ecdsa_signature_normalize";
+
+    priv fn ecdsa_verify(
+        ctx: Context,
+        @ptr sig: [u8],
+        @ptr msghash32: [u8],
+        @ptr pubkey: [u8],
+    ) -> i32 = "secp256k1_ecdsa_verify";
+}

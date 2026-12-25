@@ -4,5 +4,6 @@ Package {
     entry: "xrpl_driver.main"
     deps: [
         Dep { name: "xrpl", source: .Path { path: "../.." }, caps: [] }
+        Dep { name: "secp256k1-sign", source: .Path { path: "../../secp256k1-sign" }, caps: [], allow_ffi: true }
     ]
 }
