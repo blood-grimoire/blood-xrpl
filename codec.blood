@@ -4,13 +4,18 @@
 /// XRPL binary serialization, v1 scope (`namespace xrpl`).
 ///
 /// The v1 scope covers exactly one transaction type: Payment, with
-/// native XRP amounts only. IOU amounts stand outside v1. Memos stand
-/// outside v1. Every other transaction type stands outside v1. The
-/// Payment struct below carries no field an out-of-scope input could
+/// native XRP amounts only. IOU amounts in a Payment stand outside
+/// v1 (Batch C carries the full Payment form; the IOU amount form
+/// itself stands in `amounts.blood`). Every other transaction type
+/// stands outside v1. Batch A added memos to the Payment: the Memos
+/// array writes through the generic STArray and STObject machinery,
+/// proven against memo-bearing oracle fixtures. The Payment struct
+/// below carries no field an out-of-scope input could
 /// hide in, and the entry points return None for the out-of-scope
 /// shapes they can still be handed: an amount at or above 2^62 drops,
 /// an account ID that is not 20 bytes, a signing key that is neither
-/// empty nor 33 bytes. Refusal is a value, never a mangled byte string.
+/// empty nor 33 bytes, a memo part longer than the variable length
+/// encoding holds. Refusal is a value, never a mangled byte string.
 ///
 /// Fields write in canonical order: type code first, field code
 /// second. Length-prefixed fields use the XRPL variable length
@@ -27,6 +32,14 @@
 /// plus `crosscheck/codec.py`.
 namespace xrpl;
 
+/// One memo in a Payment's Memos array. Each part stands optional;
+/// a memo with all three parts absent writes as an empty object.
+pub struct Memo {
+    pub memo_type: Option<Vec<u8>>
+    pub memo_data: Option<Vec<u8>>
+    pub memo_format: Option<Vec<u8>>
+}
+
 /// A Payment in codec form. Account and destination are 20-byte
 /// account IDs, not classic addresses. Amounts are drops.
 pub struct Payment {
@@ -41,6 +54,7 @@ pub struct Payment {
     pub source_tag: Option<u32>
     pub signing_pubkey: Vec<u8>
     pub txn_signature: Option<Vec<u8>>
+    pub memos: Vec<Memo>
 }
 
 /// Serializes the full Payment, TxnSignature included when present.
@@ -61,6 +75,22 @@ pub fn signing_payload(p: Payment) -> Option<Vec<u8>> {
     out.push(0x00u8)
     for b in write_fields(p, true) { out.push(b) }
     Option<Vec<u8>>.Some(out)
+}
+
+/// The transaction ID of a signed blob: SHA-512Half of the
+/// transaction ID prefix 0x54584E00 ("TXN\0") plus the blob.
+/// The oracle's get_hash over the same blob is the bar.
+pub fn tx_id(blob: Vec<u8>) -> [u8; 32] {
+    let data: Vec<u8> = []
+    data.push(0x54u8)
+    data.push(0x58u8)
+    data.push(0x4eu8)
+    data.push(0x00u8)
+    for b in blob { data.push(b) }
+    let digest: [u8; 64] = std.crypto.sha512(data)
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = digest[i] }
+    out
 }
 
 /// SHA-512Half of the signing payload: the bytes a signer signs.
@@ -88,7 +118,21 @@ priv fn payment_in_scope(p: Payment) -> bool {
         Option.Some(sig) => { if sig.len() == 0 { return false } }
         Option.None => {}
     }
+    for m in p.memos {
+        if !memo_part_in_scope(m.memo_type) { return false }
+        if !memo_part_in_scope(m.memo_data) { return false }
+        if !memo_part_in_scope(m.memo_format) { return false }
+    }
     true
+}
+
+/// A memo part fits the scope when it stands absent or no longer
+/// than the variable length encoding holds (918744 bytes).
+priv fn memo_part_in_scope(part: Option<Vec<u8>>) -> bool {
+    match part {
+        Option.Some(bytes) => bytes.len() <= 918744,
+        Option.None => true,
+    }
 }
 
 /// Writes the fields in canonical order. In signing form, the
@@ -148,7 +192,34 @@ priv fn write_fields(p: Payment, signing_form: bool) -> Vec<u8> {
     write_header(mut out, 8, 3)
     write_vlen(mut out, p.destination.len())
     for b in p.destination { out.push(b) }
+    // (15, 9) Memos: STArray of Memo STObjects, when any stand.
+    // The array sorts last among the Payment fields by type code.
+    if p.memos.len() > 0 {
+        write_header(mut out, 15, 9)
+        for m in p.memos {
+            // (14, 10) Memo: STObject wrapper.
+            write_header(mut out, 14, 10)
+            write_memo_part(mut out, 12, m.memo_type)
+            write_memo_part(mut out, 13, m.memo_data)
+            write_memo_part(mut out, 14, m.memo_format)
+            out.push(0xe1u8)
+        }
+        out.push(0xf1u8)
+    }
     out
+}
+
+/// Writes one memo part: a Blob field (type 7) under the Memo
+/// object, or nothing when the part stands absent.
+priv fn write_memo_part(mut out: Vec<u8>, field_code: u32, part: Option<Vec<u8>>) {
+    match part {
+        Option.Some(bytes) => {
+            write_header(mut out, 7, field_code)
+            write_vlen(mut out, bytes.len())
+            for b in bytes { out.push(b) }
+        }
+        Option.None => {}
+    }
 }
 
 /// Writes a field header. A code below 16 packs into the lead byte;

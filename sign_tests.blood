@@ -31,6 +31,7 @@ fn s_payment() -> Payment {
         source_tag: Option<u32>.None,
         signing_pubkey: [],
         txn_signature: Option<Vec<u8>>.None,
+        memos: [],
     }
 }
 

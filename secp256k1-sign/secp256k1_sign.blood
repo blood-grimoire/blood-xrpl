@@ -176,6 +176,7 @@ pub fn sign_payment(ctx: Context, entropy: [u8], p: xrpl.Payment) -> Option<Vec<
                 source_tag: keyed.source_tag,
                 signing_pubkey: keyed.signing_pubkey.clone(),
                 txn_signature: Option<Vec<u8>>.Some(der),
+                memos: keyed.memos.clone(),
             }
             xrpl.serialize_payment(signed)
         }
@@ -285,5 +286,6 @@ priv fn xrpl_payment_with_key(p: xrpl.Payment, move spk: Vec<u8>) -> xrpl.Paymen
         source_tag: p.source_tag,
         signing_pubkey: spk,
         txn_signature: p.txn_signature.clone(),
+        memos: p.memos.clone(),
     }
 }

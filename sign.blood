@@ -68,6 +68,7 @@ pub fn sign_ed25519_payment(entropy: [u8], p: Payment) -> Option<Vec<u8>> requir
                 source_tag: keyed.source_tag,
                 signing_pubkey: keyed.signing_pubkey,
                 txn_signature: Option<Vec<u8>>.Some(sigv),
+                memos: keyed.memos,
             }
             serialize_payment(signed)
         }
@@ -89,5 +90,6 @@ priv fn with_signing_key(p: Payment, move spk: Vec<u8>) -> Payment {
         source_tag: p.source_tag,
         signing_pubkey: spk,
         txn_signature: p.txn_signature.clone(),
+        memos: p.memos.clone(),
     }
 }

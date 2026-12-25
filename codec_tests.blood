@@ -31,6 +31,7 @@ fn c_plain() -> Payment {
         source_tag: Option<u32>.None,
         signing_pubkey: [],
         txn_signature: Option<Vec<u8>>.None,
+        memos: [],
     }
 }
 
@@ -58,9 +59,43 @@ test "tagged payment serializes byte for byte as xrpl-py" {
         source_tag: Option<u32>.Some(678),
         signing_pubkey: [],
         txn_signature: Option<Vec<u8>>.None,
+        memos: [],
     }
     match serialize_payment(p) {
         Option.Some(bytes) => assert std.enc.hex_str(bytes) == "120000228000000023000002a624000c16d62e00003039201b000c17506140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+        Option.None => assert false
+    }
+}
+
+test "memo-bearing payment serializes byte for byte as xrpl-py" {
+    let base = c_plain()
+    let p = Payment {
+        account: base.account,
+        destination: base.destination,
+        amount_drops: base.amount_drops,
+        fee_drops: base.fee_drops,
+        sequence: base.sequence,
+        flags: base.flags,
+        last_ledger_sequence: base.last_ledger_sequence,
+        destination_tag: base.destination_tag,
+        source_tag: base.source_tag,
+        signing_pubkey: base.signing_pubkey,
+        txn_signature: base.txn_signature,
+        memos: [
+            Memo {
+                memo_type: Option<Vec<u8>>.Some(c_bytes("74797065")),
+                memo_data: Option<Vec<u8>>.Some(c_bytes("68656c6c6f")),
+                memo_format: Option<Vec<u8>>.Some(c_bytes("74657874")),
+            },
+            Memo {
+                memo_type: Option<Vec<u8>>.None,
+                memo_data: Option<Vec<u8>>.Some(c_bytes("776f726c64")),
+                memo_format: Option<Vec<u8>>.None,
+            },
+        ],
+    }
+    match serialize_payment(p) {
+        Option.Some(bytes) => assert std.enc.hex_str(bytes) == "120000228000000024000c16d66140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191f9ea7c04747970657d0568656c6c6f7e0474657874e1ea7d05776f726c64e1f1"
         Option.None => assert false
     }
 }
@@ -78,6 +113,7 @@ test "out-of-scope shapes refuse with None, never mangled bytes" {
         source_tag: Option<u32>.None,
         signing_pubkey: [],
         txn_signature: Option<Vec<u8>>.None,
+        memos: [],
     }
     match serialize_payment(big) {
         Option.Some(_) => assert false
@@ -95,6 +131,7 @@ test "out-of-scope shapes refuse with None, never mangled bytes" {
         source_tag: Option<u32>.None,
         signing_pubkey: [],
         txn_signature: Option<Vec<u8>>.None,
+        memos: [],
     }
     match signing_payload(short_account) {
         Option.Some(_) => assert false
