@@ -1,0 +1,18 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// `xrpl`: the Blood Grimoire court's XRPL crypto package (`namespace xrpl`).
+///
+/// Supplies the pieces an XRPL signer needs that Blood 0.0.23 lacks:
+/// RIPEMD-160, XRPL key derivation and account IDs, XRPL Payment
+/// serialization (v1 scope), and signing glue for Ed25519 and secp256k1.
+///
+/// LAB-GRADE ONLY. This package makes no constant-time claim.
+/// No real key goes near this package. Throwaway testnet keys only.
+/// See README.md for the lab law and the qualification gates.
+Package {
+    name: "xrpl"
+    src: "."
+    caps: []
+    deps: []
+}

@@ -1,0 +1,54 @@
+namespace xrpl_driver
+
+// Cross-check driver for the xrpl package. NOT part of the package.
+// Each mode exercises one package function over plain inputs and prints
+// the result as hex, so the Python cross-checks in crosscheck/ can
+// compare Blood output against an independent implementation.
+//
+// Modes:
+//   ripemd160 <hex>            digest of the hex-decoded input
+//   ripemd160-fill <count>     digest of <count> copies of byte 0x61
+
+fn nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(nibble(s.byte(i)) * 16u8 + nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+fn parse_u64(s: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        n = n * 10 + (s.byte(i) - 48u8).to_u64()
+        i = i + 1
+    }
+    n
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let mode = args[0].clone()
+    if mode == "ripemd160" {
+        let data = unhex(args[1].clone())
+        std.sys.Stdio.write_out("${std.enc.hex_str(xrpl.ripemd160(data))}\n")?
+    } else if mode == "ripemd160-fill" {
+        let count = parse_u64(args[1].clone())
+        let data: Vec<u8> = []
+        let i: u64 = 0
+        while i < count {
+            data.push(0x61u8)
+            i = i + 1
+        }
+        std.sys.Stdio.write_out("${std.enc.hex_str(xrpl.ripemd160(data))}\n")?
+    } else {
+        std.sys.Stdio.write_out("UNKNOWN MODE\n")?
+    }
+}

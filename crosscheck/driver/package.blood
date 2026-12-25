@@ -1,0 +1,8 @@
+Package {
+    name: "xrpl_driver"
+    version: "0.1.0"
+    entry: "xrpl_driver.main"
+    deps: [
+        Dep { name: "xrpl", source: .Path { path: "../.." }, caps: [] }
+    ]
+}
