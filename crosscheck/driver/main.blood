@@ -46,6 +46,37 @@ fn mk_payment_at(args: Vec<str>, at: u64) -> xrpl.Payment {
     }
 }
 
+fn flag01(b: bool) -> str {
+    if b { "1" } else { "0" }
+}
+
+fn account_id_of(addr: str) -> Option<Vec<u8>> {
+    match xrpl.base58check_decode(addr) {
+        Option.Some(payload) => {
+            if payload.len() != 21 || payload[0] != 0u8 { return Option<Vec<u8>>.None }
+            let out: Vec<u8> = []
+            let i: u64 = 1
+            while i < 21 {
+                out.push(payload[i])
+                i = i + 1
+            }
+            Option<Vec<u8>>.Some(out)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+fn classic_of(id: Vec<u8>) -> str {
+    if id.len() != 20 { return "INVALID" }
+    let arr: [u8; 20] = [0u8; 20]
+    let i: u64 = 0
+    while i < 20 {
+        arr[i] = id[i]
+        i = i + 1
+    }
+    xrpl.classic_address(arr)
+}
+
 fn parse_opt(s: str) -> Option<u32> {
     if s == "-1" { Option<u32>.None } else { Option<u32>.Some(parse_u64(s).to_u32()) }
 }
@@ -160,6 +191,48 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.I
                 Option.Some(blob) => std.sys.Stdio.write_out("SIGNED_BLOB ${std.enc.hex_str(blob)}\n")?
                 Option.None => std.sys.Stdio.write_out("SIGNED_BLOB REFUSED\n")?
             }
+        }
+    } else if mode == "amount-iou" {
+        // amount-iou <value> <currency> <issuer-classic>
+        let issuer_id: Option<Vec<u8>> = account_id_of(args[3].clone())
+        match issuer_id {
+            Option.Some(id) => {
+                match xrpl.currency_bytes(args[2].clone()) {
+                    Option.Some(cur) => {
+                        match xrpl.serialize_iou_amount(args[1].clone(), cur, id) {
+                            Option.Some(bytes) => std.sys.Stdio.write_out("BYTES ${std.enc.hex_str(bytes)}\n")?
+                            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+                        }
+                    }
+                    Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+                }
+            }
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "amount-decode" {
+        // amount-decode <hex>
+        let blob = unhex(args[1].clone())
+        match xrpl.read_amount(blob, 0) {
+            Option.Some(r) => {
+                if r.value.native {
+                    std.sys.Stdio.write_out("KIND NATIVE\n")?
+                    std.sys.Stdio.write_out("NEGATIVE ${flag01(r.value.negative)}\n")?
+                    std.sys.Stdio.write_out("DROPS ${r.value.drops}\n")?
+                } else {
+                    std.sys.Stdio.write_out("KIND IOU\n")?
+                    std.sys.Stdio.write_out("NEGATIVE ${flag01(r.value.value.negative)}\n")?
+                    std.sys.Stdio.write_out("MANTISSA ${r.value.value.mantissa}\n")?
+                    std.sys.Stdio.write_out("EXPONENT ${r.value.value.exponent}\n")?
+                    std.sys.Stdio.write_out("VALUE ${xrpl.iou_value_string(r.value.value)}\n")?
+                    match xrpl.currency_render(r.value.currency) {
+                        Option.Some(s) => std.sys.Stdio.write_out("CURRENCY ${s}\n")?
+                        Option.None => std.sys.Stdio.write_out("CURRENCY INVALID\n")?
+                    }
+                    std.sys.Stdio.write_out("ISSUER ${classic_of(r.value.issuer)}\n")?
+                }
+                std.sys.Stdio.write_out("CONSUMED ${r.consumed}\n")?
+            }
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
         }
     } else if mode == "ripemd160-fill" {
         let count = parse_u64(args[1].clone())

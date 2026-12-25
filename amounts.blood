@@ -1,0 +1,457 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// XRPL amount forms (`namespace xrpl`): the IOU (issued currency)
+/// amount, the currency code form, and amount decoding.
+///
+/// The IOU value rules mirror xrpl-py 5.2.0's binary codec exactly,
+/// because the oracle defines the edges:
+///
+/// - A value string is a decimal: optional sign, digits with an
+///   optional fraction point, an optional decimal exponent.
+///   Underscores between digits wash out, as Python's Decimal allows.
+/// - Verification refuses a value whose written exponent (the power
+///   of ten of its last written digit) sits outside -96..80, and a
+///   value with more than 16 significant digits.
+/// - Canonical form: a mantissa of exactly 16 digits (10^15 to
+///   10^16 - 1) and an exponent in -96..80, with
+///   value = mantissa * 10^exponent. A value too small to reach the
+///   mantissa floor before the exponent floor rounds to zero, as the
+///   oracle rounds it. A value whose canonical exponent would pass
+///   80 refuses, as the oracle raises.
+/// - The wire form is 8 bytes: the not-XRP bit set, the positive bit
+///   set for a non-negative value, the exponent biased by 97 in the
+///   next 8 bits, the mantissa in the low 54 bits. Zero writes the
+///   fixed word 0x8000000000000000.
+/// - A full IOU amount is the 8 value bytes, the 20 currency bytes,
+///   and the 20 issuer bytes: 48 bytes.
+///
+/// Currency codes: a 3-character code from the oracle's character
+/// class (letters, digits, and ?!@#$%^&*(){}[]<>|) writes the
+/// standard form: 12 zero bytes, the code, 5 zero bytes. The code
+/// XRP writes 20 zero bytes. A 40-character uppercase hex string
+/// writes raw bytes. Rendering mirrors the oracle's to_json: all
+/// zero bytes render as XRP, a nonzero first byte renders as
+/// uppercase hex, otherwise the three code bytes at offset 12 render
+/// when they fit the character class. The standard form carrying the
+/// literal code XRP at offset 12 raises in the oracle; the render
+/// here returns None for that shape.
+///
+/// Tests: `amounts_tests.blood`, plus `crosscheck/amounts.py`.
+namespace xrpl;
+
+/// An IOU value in canonical form: value = mantissa * 10^exponent,
+/// negated when `negative` stands set. Zero is mantissa 0, exponent
+/// 0, negative clear.
+pub struct IouValue {
+    pub negative: bool
+    pub mantissa: u64
+    pub exponent: i64
+}
+
+/// A decoded amount: exactly one form stands present. A native
+/// amount fills `drops` (a magnitude; `negative` carries the sign).
+/// An IOU amount fills `value`, `currency`, and `issuer`.
+pub struct AmountValue {
+    pub native: bool
+    pub negative: bool
+    pub drops: u64
+    pub value: IouValue
+    pub currency: Vec<u8>
+    pub issuer: Vec<u8>
+}
+
+/// Parses a decimal value string into canonical IOU form.
+/// Returns None where the oracle raises: bad syntax, a written
+/// exponent outside -96..80, more than 16 significant digits, or a
+/// canonical exponent above 80. A magnitude too small to represent
+/// rounds to the zero value, as the oracle rounds it.
+pub fn parse_iou_value(text: str) -> Option<IouValue> {
+    // Wash out underscores, as Python's Decimal constructor does.
+    let clean: Vec<u8> = []
+    let i0: u64 = 0
+    while i0 < text.len() {
+        if text.byte(i0) != 95u8 { clean.push(text.byte(i0)) }
+        i0 = i0 + 1
+    }
+    let s: str = std.text.from_utf8_lossy(clean)
+    let n: u64 = s.len()
+    let i: u64 = 0
+    let negative: bool = false
+    if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
+        negative = s.byte(i) == 45u8
+        i = i + 1
+    }
+    // Mantissa digits and the fraction length, then the exponent.
+    let digits: Vec<u8> = []
+    let frac_len: i64 = 0
+    let seen_dot: bool = false
+    let seen_digit: bool = false
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            digits.push(c - 48u8)
+            seen_digit = true
+            if seen_dot { frac_len = frac_len + 1 }
+            i = i + 1
+        } else if c == 46u8 && !seen_dot {
+            seen_dot = true
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    let exp_part: i64 = 0
+    if i < n && (s.byte(i) == 101u8 || s.byte(i) == 69u8) {
+        i = i + 1
+        let exp_neg: bool = false
+        if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
+            exp_neg = s.byte(i) == 45u8
+            i = i + 1
+        }
+        let seen_exp_digit: bool = false
+        while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
+            seen_exp_digit = true
+            if exp_part < 100000 { exp_part = exp_part * 10 + (s.byte(i) - 48u8).to_i64() }
+            i = i + 1
+        }
+        if !seen_exp_digit { return Option<IouValue>.None }
+        if exp_neg { exp_part = 0 - exp_part }
+    }
+    if i != n || !seen_digit { return Option<IouValue>.None }
+    // The written exponent: the power of ten of the last written digit.
+    let written_exp: i64 = exp_part - frac_len
+    // Strip leading zeros. An all-zero digit string is the zero value.
+    let lead: u64 = 0
+    while lead < digits.len() && digits[lead] == 0u8 { lead = lead + 1 }
+    if lead == digits.len() {
+        return Option<IouValue>.Some(IouValue { negative: false, mantissa: 0, exponent: 0 })
+    }
+    // The oracle verifies the written exponent before canonicalizing.
+    if written_exp < -96 || written_exp > 80 { return Option<IouValue>.None }
+    // Strip trailing zeros into the exponent. What remains is the
+    // significant digit string; its length is the precision.
+    let trail: u64 = 0
+    while trail < digits.len() - lead && digits[digits.len() - 1 - trail] == 0u8 { trail = trail + 1 }
+    let sig_len: u64 = digits.len() - lead - trail
+    if sig_len > 16 { return Option<IouValue>.None }
+    let sig_exp: i64 = written_exp + trail.to_i64()
+    // Canonicalize: pad the significant digits to a 16-digit mantissa.
+    let mantissa: u64 = 0
+    let j: u64 = 0
+    while j < sig_len {
+        mantissa = mantissa * 10 + digits[lead + j].to_u64()
+        j = j + 1
+    }
+    let pad: i64 = 16 - sig_len.to_i64()
+    let k: i64 = 0
+    while k < pad {
+        mantissa = mantissa * 10
+        k = k + 1
+    }
+    let exponent: i64 = sig_exp - pad
+    if exponent > 80 { return Option<IouValue>.None }
+    if exponent < -96 {
+        // Too small to hold: the oracle rounds it to zero.
+        return Option<IouValue>.Some(IouValue { negative: false, mantissa: 0, exponent: 0 })
+    }
+    Option<IouValue>.Some(IouValue { negative: negative, mantissa: mantissa, exponent: exponent })
+}
+
+/// The 8 wire bytes of a canonical IOU value.
+pub fn iou_value_bytes(v: IouValue) -> Vec<u8> {
+    let bits: u64 = 1u64 << 63
+    if v.mantissa != 0 {
+        if !v.negative { bits = bits | (1u64 << 62) }
+        bits = bits | ((v.exponent + 97).to_u64() << 54)
+        bits = bits | v.mantissa
+    }
+    let out: Vec<u8> = []
+    let i: u32 = 0
+    while i < 8 {
+        out.push(((bits >> ((7 - i) * 8)) & 0xff).to_u8())
+        i = i + 1
+    }
+    out
+}
+
+/// Reads an IOU value back from its 8 wire bytes, by the oracle's
+/// decode formula. The result is not canonicalized: a non-canonical
+/// wire word reads back with the mantissa and exponent it carries.
+pub fn read_iou_value(bytes: Vec<u8>) -> IouValue {
+    let bits: u64 = 0
+    let i: u32 = 0
+    while i < 8 {
+        bits = (bits << 8) | bytes[i].to_u64()
+        i = i + 1
+    }
+    IouValue {
+        negative: (bits & (1u64 << 62)) == 0,
+        mantissa: bits & 0x003fffffffffffffu64,
+        exponent: ((bits >> 54) & 0xff).to_i64() - 97,
+    }
+}
+
+/// Renders a canonical IOU value as the oracle's to_json renders
+/// it: fixed point, trailing fraction zeros stripped, zero as "0".
+/// A decoded non-canonical value renders by the same rule.
+pub fn iou_value_string(v: IouValue) -> str {
+    if v.mantissa == 0 { return "0" }
+    let digits: Vec<u8> = []
+    let m: u64 = v.mantissa
+    while m > 0 {
+        digits.push((m % 10).to_u8())
+        m = m / 10
+    }
+    // digits holds the mantissa reversed; flip it into text order.
+    let text: Vec<u8> = []
+    let r: u64 = digits.len()
+    while r > 0 {
+        text.push(digits[r - 1] + 48u8)
+        r = r - 1
+    }
+    let ndigits: i64 = text.len().to_i64()
+    let point: i64 = ndigits + v.exponent
+    let out: Vec<u8> = []
+    if v.negative { out.push(45u8) }
+    if point <= 0 {
+        out.push(48u8)
+        out.push(46u8)
+        let z: i64 = 0
+        while z < 0 - point {
+            out.push(48u8)
+            z = z + 1
+        }
+        for b in text { out.push(b) }
+    } else if point >= ndigits {
+        for b in text { out.push(b) }
+        let z: i64 = 0
+        while z < point - ndigits {
+            out.push(48u8)
+            z = z + 1
+        }
+    } else {
+        let j: u64 = 0
+        while j < point.to_u64() {
+            out.push(text[j])
+            j = j + 1
+        }
+        out.push(46u8)
+        while j < ndigits.to_u64() {
+            out.push(text[j])
+            j = j + 1
+        }
+    }
+    // Strip trailing fraction zeros, then a bare trailing point.
+    let end: u64 = out.len()
+    if contains_byte(out, 46u8) {
+        while end > 0 && out[end - 1] == 48u8 { end = end - 1 }
+        if end > 0 && out[end - 1] == 46u8 { end = end - 1 }
+    }
+    let trimmed: Vec<u8> = []
+    let q: u64 = 0
+    while q < end {
+        trimmed.push(out[q])
+        q = q + 1
+    }
+    std.text.from_utf8_lossy(trimmed)
+}
+
+/// Serializes a full IOU amount: the value bytes, the currency
+/// bytes, the issuer bytes. Returns None where the value refuses or
+/// a byte string is not 20 bytes.
+pub fn serialize_iou_amount(value_text: str, currency: Vec<u8>, issuer: Vec<u8>) -> Option<Vec<u8>> {
+    if currency.len() != 20 || issuer.len() != 20 { return Option<Vec<u8>>.None }
+    match parse_iou_value(value_text) {
+        Option.Some(v) => {
+            let out: Vec<u8> = []
+            for b in iou_value_bytes(v) { out.push(b) }
+            for b in currency { out.push(b) }
+            for b in issuer { out.push(b) }
+            Option<Vec<u8>>.Some(out)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// The result of reading an amount: the amount and the count of
+/// bytes it consumed, 8 for a native amount, 48 for an IOU amount.
+pub struct AmountRead {
+    pub value: AmountValue
+    pub consumed: u64
+}
+
+/// Reads an amount at `offset` in `bytes`. Returns None on
+/// truncation or on the MPT form, which stands outside this
+/// package's scope and refuses whole rather than misreading as a
+/// native amount.
+pub fn read_amount(bytes: Vec<u8>, offset: u64) -> Option<AmountRead> {
+    if offset >= bytes.len() { return Option<AmountRead>.None }
+    let first: u8 = bytes[offset]
+    if first & 0x80u8 != 0 {
+        // IOU form: 8 value bytes, 20 currency, 20 issuer.
+        if offset + 48 > bytes.len() { return Option<AmountRead>.None }
+        let head: Vec<u8> = []
+        let currency: Vec<u8> = []
+        let issuer: Vec<u8> = []
+        let i: u64 = 0
+        while i < 48 {
+            if i < 8 { head.push(bytes[offset + i]) }
+            if i >= 8 && i < 28 { currency.push(bytes[offset + i]) }
+            if i >= 28 { issuer.push(bytes[offset + i]) }
+            i = i + 1
+        }
+        let v: IouValue = read_iou_value(head)
+        Option<AmountRead>.Some(AmountRead {
+            value: AmountValue {
+                native: false, negative: v.negative, drops: 0, value: v,
+                currency: currency, issuer: issuer,
+            },
+            consumed: 48,
+        })
+    } else if first & 0x20u8 != 0 {
+        // The MPT form. Out of scope; refuse.
+        Option<AmountRead>.None
+    } else {
+        if offset + 8 > bytes.len() { return Option<AmountRead>.None }
+        let bits: u64 = 0
+        let i: u64 = 0
+        while i < 8 {
+            bits = (bits << 8) | bytes[offset + i].to_u64()
+            i = i + 1
+        }
+        Option<AmountRead>.Some(AmountRead {
+            value: AmountValue {
+                native: true,
+                negative: (bits & (1u64 << 62)) == 0,
+                drops: bits & 0x3fffffffffffffffu64,
+                value: IouValue { negative: false, mantissa: 0, exponent: 0 },
+                currency: [],
+                issuer: [],
+            },
+            consumed: 8,
+        })
+    }
+}
+
+/// The 20 wire bytes of a currency code. Accepts the 3-character
+/// code form from the oracle's character class and the 40-character
+/// uppercase hex form. Returns None for anything else.
+pub fn currency_bytes(code: str) -> Option<Vec<u8>> {
+    if code.len() == 3 {
+        let i: u64 = 0
+        while i < 3 {
+            if !is_currency_code_byte(code.byte(i)) { return Option<Vec<u8>>.None }
+            i = i + 1
+        }
+        if code == "XRP" {
+            let out: Vec<u8> = []
+            let z: u64 = 0
+            while z < 20 { out.push(0u8); z = z + 1 }
+            return Option<Vec<u8>>.Some(out)
+        }
+        let out: Vec<u8> = []
+        let z: u64 = 0
+        while z < 12 { out.push(0u8); z = z + 1 }
+        out.push(code.byte(0))
+        out.push(code.byte(1))
+        out.push(code.byte(2))
+        let z2: u64 = 0
+        while z2 < 5 { out.push(0u8); z2 = z2 + 1 }
+        return Option<Vec<u8>>.Some(out)
+    }
+    if code.len() == 40 {
+        let out: Vec<u8> = []
+        let i: u64 = 0
+        while i < 40 {
+            match hex_nibble_upper(code.byte(i)) {
+                Option.Some(h) => {
+                    match hex_nibble_upper(code.byte(i + 1)) {
+                        Option.Some(l) => out.push(h * 16u8 + l),
+                        Option.None => return Option<Vec<u8>>.None,
+                    }
+                }
+                Option.None => return Option<Vec<u8>>.None,
+            }
+            i = i + 2
+        }
+        return Option<Vec<u8>>.Some(out)
+    }
+    Option<Vec<u8>>.None
+}
+
+/// Renders 20 currency bytes as the oracle's to_json renders them.
+/// Returns None for the one shape the oracle raises on: the
+/// standard form carrying the literal code XRP at offset 12 without
+/// being the all-zero form, and for a wrong length.
+pub fn currency_render(bytes: Vec<u8>) -> Option<str> {
+    if bytes.len() != 20 { return Option<str>.None }
+    let all_zero: bool = true
+    let i: u64 = 0
+    while i < 20 {
+        if bytes[i] != 0u8 { all_zero = false }
+        i = i + 1
+    }
+    if all_zero { return Option<str>.Some("XRP") }
+    if bytes[0] != 0u8 { return Option<str>.Some(hex_upper(bytes)) }
+    // Standard form: the code sits at offset 12. The oracle reads
+    // only the first byte and the code bytes; mirror it.
+    let code: Vec<u8> = []
+    code.push(bytes[12])
+    code.push(bytes[13])
+    code.push(bytes[14])
+    let j: u64 = 0
+    let fits: bool = true
+    while j < 3 {
+        if bytes[12 + j] >= 128u8 || !is_currency_code_byte(bytes[12 + j]) { fits = false }
+        j = j + 1
+    }
+    if fits {
+        let text: str = std.text.from_utf8_lossy(code)
+        if text == "XRP" { return Option<str>.None }
+        return Option<str>.Some(text)
+    }
+    Option<str>.Some(hex_upper(bytes))
+}
+
+/// Uppercase hex, the rendering the oracle uses for hashes and for
+/// nonstandard currency codes.
+pub fn hex_upper(bytes: Vec<u8>) -> str {
+    let digits: str = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    for b in bytes {
+        out.push(digits.byte((b >> 4).to_u64()))
+        out.push(digits.byte((b & 15u8).to_u64()))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// True when the byte sits in the oracle's currency code character
+/// class: letters, digits, and ?!@#$%^&*(){}[]<>|.
+priv fn is_currency_code_byte(c: u8) -> bool {
+    if c >= 65u8 && c <= 90u8 { return true }
+    if c >= 97u8 && c <= 122u8 { return true }
+    if c >= 48u8 && c <= 57u8 { return true }
+    let specials: str = "?!@#$%^&*(){}[]<>|"
+    let i: u64 = 0
+    while i < specials.len() {
+        if specials.byte(i) == c { return true }
+        i = i + 1
+    }
+    false
+}
+
+/// The value of an uppercase hex digit, or None outside 0-9 and A-F.
+/// The oracle's hex currency form accepts uppercase only.
+priv fn hex_nibble_upper(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 { return Option<u8>.Some(c - 48u8) }
+    if c >= 65u8 && c <= 70u8 { return Option<u8>.Some(c - 55u8) }
+    Option<u8>.None
+}
+
+priv fn contains_byte(bytes: Vec<u8>, target: u8) -> bool {
+    for b in bytes {
+        if b == target { return true }
+    }
+    false
+}

@@ -1,0 +1,176 @@
+/// Tests for the IOU amount form. The expected byte strings come
+/// from xrpl-py 5.2.0 over fixed values. `crosscheck/amounts.py`
+/// regenerates the corpus from xrpl-py live and compares the driver
+/// output across the full set.
+namespace xrpl;
+
+fn a_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn a_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(a_nibble(s.byte(i)) * 16u8 + a_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+fn a_usd() -> Vec<u8> {
+    a_bytes("0000000000000000000000005553440000000000")
+}
+
+fn a_issuer() -> Vec<u8> {
+    a_bytes("a8683dc013f856accdd629e0730e9fbb707d0d1b")
+}
+
+fn a_serialized(value: str) -> str {
+    match serialize_iou_amount(value, a_usd(), a_issuer()) {
+        Option.Some(bytes) => std.enc.hex_str(bytes),
+        Option.None => "REFUSED",
+    }
+}
+
+test "iou values serialize byte for byte as xrpl-py" {
+    assert a_serialized("0") == "80000000000000000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("1") == "d4838d7ea4c680000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("1.5") == "d485543df729c0000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("-2.75") == "9489c51c4521e0000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("0.000000000000001") == "d0c38d7ea4c680000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("9999999999999999") == "d86386f26fc0ffff0000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("10000000000000000") == "d8838d7ea4c680000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("1234567890.123456") == "d6c462d53c8abac00000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+}
+
+test "iou edges follow the oracle: rounding to zero and refusals" {
+    // Too small to hold: rounds to the zero word, as the oracle does.
+    assert a_serialized("1e-90") == "80000000000000000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("1e-96") == "80000000000000000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert a_serialized("-0") == "80000000000000000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    // The oracle raises on each of these; the parse refuses.
+    assert a_serialized("12345678901234567") == "REFUSED"
+    assert a_serialized("1234567890123456.7") == "REFUSED"
+    assert a_serialized("1e100") == "REFUSED"
+    assert a_serialized("1e-100") == "REFUSED"
+    assert a_serialized("1e96") == "REFUSED"
+    assert a_serialized("abc") == "REFUSED"
+    assert a_serialized("") == "REFUSED"
+    assert a_serialized("1.2.3") == "REFUSED"
+}
+
+test "iou values render back as the oracle renders them" {
+    let cases: Vec<str> = ["0", "1", "1.5", "-2.75", "0.000000000000001", "1000000000000000", "9999999999999999", "10000000000000000", "1500", "1234567890.123456", "0.1", "100"]
+    for text in cases {
+        match parse_iou_value(text) {
+            Option.Some(v) => assert iou_value_string(v) == text,
+            Option.None => assert false,
+        }
+    }
+    // A scientific input renders in fixed point.
+    match parse_iou_value("1.5e3") {
+        Option.Some(v) => assert iou_value_string(v) == "1500",
+        Option.None => assert false,
+    }
+    // Read-back by the decode formula agrees with the parse.
+    match parse_iou_value("-2.75") {
+        Option.Some(v) => {
+            let back: IouValue = read_iou_value(iou_value_bytes(v))
+            assert back.negative == v.negative
+            assert back.mantissa == v.mantissa
+            assert back.exponent == v.exponent
+        }
+        Option.None => assert false,
+    }
+}
+
+test "read_amount splits native and iou forms and refuses mpt" {
+    let blob: Vec<u8> = a_bytes("d485543df729c0000000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b")
+    match read_amount(blob, 0) {
+        Option.Some(r) => {
+            assert !r.value.native
+            assert r.consumed == 48
+            assert iou_value_string(r.value.value) == "1.5"
+            assert r.value.issuer == a_issuer()
+        }
+        Option.None => assert false,
+    }
+    let native: Vec<u8> = a_bytes("40000000000f4240")
+    match read_amount(native, 0) {
+        Option.Some(r) => {
+            assert r.value.native
+            assert r.consumed == 8
+            assert r.value.drops == 1000000
+            assert !r.value.negative
+        }
+        Option.None => assert false,
+    }
+    // The MPT leading shape refuses whole.
+    let mpt: Vec<u8> = a_bytes("60000000000000000f4240")
+    match read_amount(mpt, 0) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // Truncation refuses.
+    let short: Vec<u8> = a_bytes("d485543df729c0")
+    match read_amount(short, 0) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
+
+test "currency codes write and render as the oracle does" {
+    match currency_bytes("USD") {
+        Option.Some(b) => assert std.enc.hex_str(b) == "0000000000000000000000005553440000000000",
+        Option.None => assert false,
+    }
+    match currency_bytes("XRP") {
+        Option.Some(b) => assert std.enc.hex_str(b) == "0000000000000000000000000000000000000000",
+        Option.None => assert false,
+    }
+    match currency_bytes("usd") {
+        Option.Some(b) => assert std.enc.hex_str(b) == "0000000000000000000000007573640000000000",
+        Option.None => assert false,
+    }
+    match currency_bytes("US$") {
+        Option.Some(b) => assert std.enc.hex_str(b) == "0000000000000000000000005553240000000000",
+        Option.None => assert false,
+    }
+    match currency_bytes("0123456789ABCDEF0123456789ABCDEF01234567") {
+        Option.Some(b) => assert std.enc.hex_str(b) == "0123456789abcdef0123456789abcdef01234567",
+        Option.None => assert false,
+    }
+    // Lowercase hex and wrong lengths refuse.
+    match currency_bytes("0123456789abcdef0123456789abcdef01234567") {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    match currency_bytes("US") {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    match currency_bytes("US D") {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // Renders.
+    match currency_render(a_usd()) {
+        Option.Some(s) => assert s == "USD",
+        Option.None => assert false,
+    }
+    match currency_render(a_bytes("0000000000000000000000000000000000000000")) {
+        Option.Some(s) => assert s == "XRP",
+        Option.None => assert false,
+    }
+    match currency_render(a_bytes("0123456789abcdef0123456789abcdef01234567")) {
+        Option.Some(s) => assert s == "0123456789ABCDEF0123456789ABCDEF01234567",
+        Option.None => assert false,
+    }
+    // The standard form carrying XRP at offset 12 raises in the
+    // oracle; the render refuses it here.
+    match currency_render(a_bytes("0000000000000000000000005852500000000001")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
