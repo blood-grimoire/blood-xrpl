@@ -43,6 +43,7 @@ namespace xrpl;
 /// An IOU value in canonical form: value = mantissa * 10^exponent,
 /// negated when `negative` stands set. Zero is mantissa 0, exponent
 /// 0, negative clear.
+@derive(Copy)
 pub struct IouValue {
     pub negative: bool
     pub mantissa: u64

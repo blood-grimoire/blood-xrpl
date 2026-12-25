@@ -1,0 +1,588 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// XRPL binary decoding (`namespace xrpl`): the read side of the
+/// codec. Until Batch A the codec wrote only. This file reads a
+/// serialized blob back into fields.
+///
+/// The decoder is structural. It walks field headers and splits the
+/// value bytes by type. It names fields from the generated table in
+/// `fields.blood`, which comes from the xrpl-py definitions. A field
+/// whose name the table lacks still decodes; its path renders as
+/// T<type>F<field>.
+///
+/// Supported types: UInt16, UInt32, UInt64, UInt8, Int32, Hash128,
+/// Hash192, Hash256, Hash160, Amount (native and IOU forms), Blob,
+/// AccountID, STObject, STArray, PathSet, Vector256, and Currency.
+/// The MPT amount form refuses, as it does in `read_amount`. The
+/// Number type (code 9) refuses. An unknown type code refuses. Any
+/// refusal fails the whole decode with None: a half-read blob is a
+/// wrong blob, and this package does not hand back wrong shapes.
+///
+/// A decoded field keeps its exact value bytes in `raw`, so
+/// `reencode_fields` over a decoded blob returns the input bytes.
+/// STObject and STArray fields also carry their parsed children.
+/// A PathSet field keeps its raw bytes, the closing 0x00 included;
+/// `parse_pathset` in `types.blood` reads the elements.
+///
+/// The renderer produces one line per field:
+/// `<path> <type name> <value>`. Paths join object fields with dots
+/// and array elements with [index]. The cross-check renders the
+/// xrpl-py decode of the same blob into the same lines and compares
+/// them whole. TransactionType renders as its type name. Other
+/// UInt16 fields render as numbers, including LedgerEntryType,
+/// which the oracle renders as a name: a known render divergence,
+/// confined to ledger entry blobs, which this batch does not read.
+///
+/// Tests: `decode_tests.blood`, plus `crosscheck/decode.py`.
+namespace xrpl;
+
+/// One decoded field. `raw` holds the value bytes exactly as they
+/// stand on the wire, end markers included for STObject and STArray
+/// values and the closing 0x00 included for a PathSet. `children`
+/// holds the parsed inner fields of an STObject or STArray value
+/// and stands empty for every other type.
+pub struct Field {
+    pub type_code: u32
+    pub field_code: u32
+    pub raw: Vec<u8>
+    pub children: Vec<Field>
+}
+
+/// Decodes a full serialized object: a transaction blob or any
+/// field stream with no end marker. Returns None on any fault.
+pub fn decode_blob(bytes: Vec<u8>) -> Option<Vec<Field>> {
+    match parse_fields(bytes, 0, false) {
+        Option.Some((fields, pos)) => {
+            if pos == bytes.len() {
+                Option<Vec<Field>>.Some(fields)
+            } else {
+                Option<Vec<Field>>.None
+            }
+        }
+        Option.None => Option<Vec<Field>>.None
+    }
+}
+
+/// Rebuilds the wire bytes of decoded fields: each field's header
+/// followed by its raw value bytes. Over a decoded blob this
+/// returns the input.
+pub fn reencode_fields(fields: Vec<Field>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for f in fields {
+        write_field_header(mut out, f.type_code, f.field_code)
+        if f.type_code == 7 || f.type_code == 8 {
+            write_vlen_prefix(mut out, f.raw.len())
+        }
+        for b in f.raw { out.push(b) }
+    }
+    out
+}
+
+/// The first field with the given type and field codes, if present.
+pub fn find_field(fields: Vec<Field>, type_code: u32, field_code: u32) -> Option<Field> {
+    for f in fields {
+        if f.type_code == type_code && f.field_code == field_code {
+            return Option<Field>.Some(f.clone())
+        }
+    }
+    Option<Field>.None
+}
+
+/// Typed reads over a decoded field. Each checks the type code and
+/// the raw length and returns None on a mismatch.
+pub fn field_u16(f: Field) -> Option<u32> {
+    if f.type_code != 1 || f.raw.len() != 2 { return Option<u32>.None }
+    Option<u32>.Some(f.raw[0].to_u32() * 256 + f.raw[1].to_u32())
+}
+
+pub fn field_u32(f: Field) -> Option<u32> {
+    if f.type_code != 2 || f.raw.len() != 4 { return Option<u32>.None }
+    Option<u32>.Some(read_be_u32(f.raw, 0))
+}
+
+pub fn field_u64(f: Field) -> Option<u64> {
+    if f.type_code != 3 || f.raw.len() != 8 { return Option<u64>.None }
+    Option<u64>.Some(read_be_u64(f.raw, 0))
+}
+
+pub fn field_u8(f: Field) -> Option<u32> {
+    if f.type_code != 16 || f.raw.len() != 1 { return Option<u32>.None }
+    Option<u32>.Some(f.raw[0].to_u32())
+}
+
+pub fn field_i32(f: Field) -> Option<i64> {
+    if f.type_code != 10 || f.raw.len() != 4 { return Option<i64>.None }
+    let v: u64 = read_be_u32(f.raw, 0).to_u64()
+    if v >= 2147483648 {
+        Option<i64>.Some(v.to_i64() - 4294967296)
+    } else {
+        Option<i64>.Some(v.to_i64())
+    }
+}
+
+pub fn field_amount(f: Field) -> Option<AmountValue> {
+    if f.type_code != 6 { return Option<AmountValue>.None }
+    match read_amount(f.raw, 0) {
+        Option.Some(r) => {
+            if r.consumed == f.raw.len() {
+                Option<AmountValue>.Some(r.value)
+            } else {
+                Option<AmountValue>.None
+            }
+        }
+        Option.None => Option<AmountValue>.None
+    }
+}
+
+pub fn field_account(f: Field) -> Option<str> {
+    if f.type_code != 8 || f.raw.len() != 20 { return Option<str>.None }
+    Option<str>.Some(classic_of_bytes(f.raw))
+}
+
+/// Renders decoded fields as canonical lines, one per field,
+/// children after their parent in wire order.
+pub fn render_fields(fields: Vec<Field>) -> str {
+    let lines: Vec<str> = []
+    render_into(mut lines, fields, "")
+    join_lines(lines)
+}
+
+priv fn render_into(mut lines: Vec<str>, fields: Vec<Field>, prefix: str) {
+    for f in fields {
+        let name: str = field_name(f.type_code, f.field_code)
+        let label: str = if name.len() > 0 { name } else { "T${f.type_code}F${f.field_code}" }
+        let path: str = if prefix.len() > 0 { "${prefix}.${label}" } else { label }
+        lines.push("${path} ${type_name(f.type_code)} ${render_value(f, label)}")
+        if f.type_code == 14 {
+            render_into(mut lines, f.children, path)
+        }
+        if f.type_code == 15 {
+            let i: u64 = 0
+            for el in f.children {
+                let el_name: str = field_name(el.type_code, el.field_code)
+                let el_label: str = if el_name.len() > 0 { el_name } else { "T${el.type_code}F${el.field_code}" }
+                let el_path: str = "${path}[${i}].${el_label}"
+                lines.push("${el_path} ${type_name(el.type_code)} ${render_value(el, el_label)}")
+                render_into(mut lines, el.children, el_path)
+                i = i + 1
+            }
+        }
+    }
+}
+
+priv fn render_value(f: Field, label: str) -> str {
+    if f.type_code == 1 {
+        match field_u16(f) {
+            Option.Some(v) => {
+                if label == "TransactionType" {
+                    let name: str = tx_type_name(v)
+                    if name.len() > 0 { return name }
+                }
+                "${v}"
+            }
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 2 {
+        match field_u32(f) {
+            Option.Some(v) => "${v}",
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 3 {
+        hex_upper(f.raw)
+    } else if f.type_code == 16 {
+        match field_u8(f) {
+            Option.Some(v) => "${v}",
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 10 {
+        match field_i32(f) {
+            Option.Some(v) => "${v}",
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 6 {
+        match field_amount(f) {
+            Option.Some(a) => {
+                if a.native {
+                    if a.negative { "-${a.drops}" } else { "${a.drops}" }
+                } else {
+                    let cur: str = match currency_render(a.currency) {
+                        Option.Some(s) => s,
+                        Option.None => "INVALID",
+                    }
+                    "${iou_value_string(a.value)}|${cur}|${classic_of_bytes(a.issuer)}"
+                }
+            }
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 8 {
+        match field_account(f) {
+            Option.Some(s) => s,
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 14 {
+        "OBJECT"
+    } else if f.type_code == 15 {
+        "ARRAY"
+    } else if f.type_code == 18 {
+        render_pathset(f.raw)
+    } else if f.type_code == 26 {
+        match currency_render(f.raw) {
+            Option.Some(s) => s,
+            Option.None => "INVALID",
+        }
+    } else if f.type_code == 19 {
+        let chunks: Vec<str> = []
+        let i: u64 = 0
+        while i + 32 <= f.raw.len() {
+            chunks.push(hex_upper(slice_bytes(f.raw, i, i + 32)))
+            i = i + 32
+        }
+        join_with(chunks, ",")
+    } else {
+        // Hash128, Hash192, Hash256, Hash160, Blob: uppercase hex.
+        hex_upper(f.raw)
+    }
+}
+
+priv fn render_pathset(raw: Vec<u8>) -> str {
+    match parse_pathset(raw) {
+        Option.Some(paths) => {
+            let rendered: Vec<str> = []
+            for path in paths {
+                let steps: Vec<str> = []
+                for el in path {
+                    let acct: str = match el.account {
+                        Option.Some(id) => classic_of_bytes(id),
+                        Option.None => "-",
+                    }
+                    let cur: str = match el.currency {
+                        Option.Some(b) => {
+                            match currency_render(b) {
+                                Option.Some(s) => s,
+                                Option.None => "INVALID",
+                            }
+                        }
+                        Option.None => "-",
+                    }
+                    let iss: str = match el.issuer {
+                        Option.Some(id) => classic_of_bytes(id),
+                        Option.None => "-",
+                    }
+                    steps.push("${el.type_bits}:${acct}:${cur}:${iss}")
+                }
+                rendered.push(join_with(steps, ">"))
+            }
+            join_with(rendered, "|")
+        }
+        Option.None => "INVALID",
+    }
+}
+
+/// The classic address of 20 raw account ID bytes.
+priv fn classic_of_bytes(id: Vec<u8>) -> str {
+    let arr: [u8; 20] = [0u8; 20]
+    let i: u64 = 0
+    while i < 20 && i < id.len() {
+        arr[i] = id[i]
+        i = i + 1
+    }
+    classic_address(arr)
+}
+
+priv fn join_lines(lines: Vec<str>) -> str {
+    join_with(lines, "\n")
+}
+
+priv fn join_with(parts: Vec<str>, sep: str) -> str {
+    let out: Vec<u8> = []
+    let first: bool = true
+    for p in parts {
+        if !first { push_str(mut out, sep) }
+        first = false
+        push_str(mut out, p)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn push_str(mut out: Vec<u8>, s: str) {
+    let i: u64 = 0
+    while i < s.len() {
+        out.push(s.byte(i))
+        i = i + 1
+    }
+}
+
+/// Parses fields from `pos`. In nested mode the parse stops after
+/// consuming an object end marker (0xE1) and fails if the bytes end
+/// first. At top level the parse stops at the end of the bytes.
+priv fn parse_fields(bytes: Vec<u8>, pos: u64, nested: bool) -> Option<(Vec<Field>, u64)> {
+    let fields: Vec<Field> = []
+    let p: u64 = pos
+    loop {
+        if p >= bytes.len() {
+            if nested {
+                return Option<(Vec<Field>, u64)>.None
+            }
+            return Option<(Vec<Field>, u64)>.Some((fields, p))
+        }
+        if nested && bytes[p] == 0xe1u8 {
+            return Option<(Vec<Field>, u64)>.Some((fields, p + 1))
+        }
+        match parse_field(bytes, p) {
+            Option.Some((f, next)) => {
+                fields.push(f)
+                p = next
+            }
+            Option.None => return Option<(Vec<Field>, u64)>.None,
+        }
+    }
+}
+
+priv fn parse_field(bytes: Vec<u8>, pos: u64) -> Option<(Field, u64)> {
+    match read_header(bytes, pos) {
+        Option.Some((type_code, field_code, after_header)) => {
+            match read_value(bytes, after_header, type_code) {
+                Option.Some((raw, children, next)) => {
+                    Option<(Field, u64)>.Some((Field {
+                        type_code: type_code, field_code: field_code,
+                        raw: raw, children: children,
+                    }, next))
+                }
+                Option.None => Option<(Field, u64)>.None,
+            }
+        }
+        Option.None => Option<(Field, u64)>.None,
+    }
+}
+
+/// Reads one field's value by type code. Returns the raw value
+/// bytes, the parsed children (STObject and STArray only), and the
+/// position after the value.
+priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>, Vec<Field>, u64)> {
+    if type_code == 1 { return take_fixed(bytes, pos, 2) }
+    if type_code == 2 || type_code == 10 { return take_fixed(bytes, pos, 4) }
+    if type_code == 3 { return take_fixed(bytes, pos, 8) }
+    if type_code == 16 { return take_fixed(bytes, pos, 1) }
+    if type_code == 4 { return take_fixed(bytes, pos, 16) }
+    if type_code == 21 { return take_fixed(bytes, pos, 24) }
+    if type_code == 5 { return take_fixed(bytes, pos, 32) }
+    if type_code == 17 { return take_fixed(bytes, pos, 20) }
+    if type_code == 26 { return take_fixed(bytes, pos, 20) }
+    if type_code == 6 {
+        // Amount: the form rides the first byte, as in read_amount.
+        match read_amount(bytes, pos) {
+            Option.Some(r) => {
+                Option<(Vec<u8>, Vec<Field>, u64)>.Some(
+                    (slice_bytes(bytes, pos, pos + r.consumed), [], pos + r.consumed))
+            }
+            Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+        }
+    } else if type_code == 7 || type_code == 8 {
+        match read_vlen(bytes, pos) {
+            Option.Some((len, after)) => {
+                match take(bytes, after, len) {
+                    Option.Some((raw, next)) => {
+                        Option<(Vec<u8>, Vec<Field>, u64)>.Some((raw, [], next))
+                    }
+                    Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+                }
+            }
+            Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+        }
+    } else if type_code == 19 {
+        match read_vlen(bytes, pos) {
+            Option.Some((len, after)) => {
+                if len % 32 != 0 { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
+                match take(bytes, after, len) {
+                    Option.Some((raw, next)) => {
+                        Option<(Vec<u8>, Vec<Field>, u64)>.Some((raw, [], next))
+                    }
+                    Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+                }
+            }
+            Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+        }
+    } else if type_code == 14 {
+        match parse_fields(bytes, pos, true) {
+            Option.Some((children, next)) => {
+                Option<(Vec<u8>, Vec<Field>, u64)>.Some(
+                    (slice_bytes(bytes, pos, next), children, next))
+            }
+            Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+        }
+    } else if type_code == 15 {
+        let children: Vec<Field> = []
+        let p: u64 = pos
+        loop {
+            if p >= bytes.len() { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
+            if bytes[p] == 0xf1u8 {
+                return Option<(Vec<u8>, Vec<Field>, u64)>.Some(
+                    (slice_bytes(bytes, pos, p + 1), children, p + 1))
+            }
+            match parse_field(bytes, p) {
+                Option.Some((f, next)) => {
+                    if f.type_code != 14 { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
+                    children.push(f)
+                    p = next
+                }
+                Option.None => return Option<(Vec<u8>, Vec<Field>, u64)>.None,
+            }
+        }
+    } else if type_code == 18 {
+        // PathSet: scan steps to the set end. Both production
+        // codecs (xrpl-py and ripple-binary-codec) write 0xFF
+        // between paths and 0x00 at the end of the set; the scan
+        // mirrors them. The element structure reads through
+        // parse_pathset; here the raw span is all the decoder needs.
+        let p: u64 = pos
+        loop {
+            if p >= bytes.len() { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
+            let t: u8 = bytes[p]
+            p = p + 1
+            if t == 0x00u8 {
+                return Option<(Vec<u8>, Vec<Field>, u64)>.Some(
+                    (slice_bytes(bytes, pos, p), [], p))
+            }
+            if t != 0xffu8 {
+                if (t & 0xceu8) != 0 { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
+                let need: u64 = 0
+                if (t & 0x01u8) != 0 { need = need + 20 }
+                if (t & 0x10u8) != 0 { need = need + 20 }
+                if (t & 0x20u8) != 0 { need = need + 20 }
+                if p + need > bytes.len() { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
+                p = p + need
+            }
+        }
+    } else {
+        Option<(Vec<u8>, Vec<Field>, u64)>.None
+    }
+}
+
+priv fn take_fixed(bytes: Vec<u8>, pos: u64, n: u64) -> Option<(Vec<u8>, Vec<Field>, u64)> {
+    match take(bytes, pos, n) {
+        Option.Some((raw, next)) => Option<(Vec<u8>, Vec<Field>, u64)>.Some((raw, [], next)),
+        Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
+    }
+}
+
+priv fn take(bytes: Vec<u8>, pos: u64, n: u64) -> Option<(Vec<u8>, u64)> {
+    if pos + n > bytes.len() { return Option<(Vec<u8>, u64)>.None }
+    Option<(Vec<u8>, u64)>.Some((slice_bytes(bytes, pos, pos + n), pos + n))
+}
+
+priv fn slice_bytes(bytes: Vec<u8>, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = from
+    while i < to && i < bytes.len() {
+        out.push(bytes[i])
+        i = i + 1
+    }
+    out
+}
+
+/// Reads a field header: the type and field codes and the position
+/// after them. The packing mirrors the writer in codec.blood.
+priv fn read_header(bytes: Vec<u8>, pos: u64) -> Option<(u32, u32, u64)> {
+    if pos >= bytes.len() { return Option<(u32, u32, u64)>.None }
+    let b0: u32 = bytes[pos].to_u32()
+    let hi: u32 = b0 / 16
+    let lo: u32 = b0 % 16
+    if hi != 0 && lo != 0 {
+        Option<(u32, u32, u64)>.Some((hi, lo, pos + 1))
+    } else if hi != 0 {
+        if pos + 1 >= bytes.len() { return Option<(u32, u32, u64)>.None }
+        Option<(u32, u32, u64)>.Some((hi, bytes[pos + 1].to_u32(), pos + 2))
+    } else if lo != 0 {
+        if pos + 1 >= bytes.len() { return Option<(u32, u32, u64)>.None }
+        Option<(u32, u32, u64)>.Some((bytes[pos + 1].to_u32(), lo, pos + 2))
+    } else {
+        if pos + 2 >= bytes.len() { return Option<(u32, u32, u64)>.None }
+        Option<(u32, u32, u64)>.Some((bytes[pos + 1].to_u32(), bytes[pos + 2].to_u32(), pos + 3))
+    }
+}
+
+/// Reads the variable length encoding at `pos`.
+priv fn read_vlen(bytes: Vec<u8>, pos: u64) -> Option<(u64, u64)> {
+    if pos >= bytes.len() { return Option<(u64, u64)>.None }
+    let b0: u64 = bytes[pos].to_u64()
+    if b0 < 193 {
+        Option<(u64, u64)>.Some((b0, pos + 1))
+    } else if b0 < 241 {
+        if pos + 1 >= bytes.len() { return Option<(u64, u64)>.None }
+        Option<(u64, u64)>.Some((193 + (b0 - 193) * 256 + bytes[pos + 1].to_u64(), pos + 2))
+    } else {
+        if pos + 2 >= bytes.len() { return Option<(u64, u64)>.None }
+        Option<(u64, u64)>.Some((12481 + (b0 - 241) * 65536 + bytes[pos + 1].to_u64() * 256 + bytes[pos + 2].to_u64(), pos + 3))
+    }
+}
+
+priv fn read_be_u32(bytes: Vec<u8>, at: u64) -> u32 {
+    bytes[at].to_u32() * 16777216 + bytes[at + 1].to_u32() * 65536 + bytes[at + 2].to_u32() * 256 + bytes[at + 3].to_u32()
+}
+
+priv fn read_be_u64(bytes: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = (v << 8) | bytes[at + i].to_u64()
+        i = i + 1
+    }
+    v
+}
+
+/// Writes a variable length prefix, the packing the reader
+/// mirrors. The writer in codec.blood packs the same way.
+priv fn write_vlen_prefix(mut out: Vec<u8>, len: u64) {
+    if len < 193 {
+        out.push(len.to_u8())
+    } else if len <= 12480 {
+        let v: u64 = len - 193
+        out.push((193 + v / 256).to_u8())
+        out.push((v % 256).to_u8())
+    } else {
+        let v: u64 = len - 12481
+        out.push((241 + v / 65536).to_u8())
+        out.push(((v / 256) % 256).to_u8())
+        out.push((v % 256).to_u8())
+    }
+}
+
+/// Writes a field header, the packing the reader mirrors. The
+/// writer in codec.blood packs the same way for the v1 fields.
+priv fn write_field_header(mut out: Vec<u8>, type_code: u32, field_code: u32) {
+    if type_code < 16 && field_code < 16 {
+        out.push((type_code * 16 + field_code).to_u8())
+    } else if type_code < 16 {
+        out.push((type_code * 16).to_u8())
+        out.push(field_code.to_u8())
+    } else if field_code < 16 {
+        out.push(field_code.to_u8())
+        out.push(type_code.to_u8())
+    } else {
+        out.push(0u8)
+        out.push(type_code.to_u8())
+        out.push(field_code.to_u8())
+    }
+}
+
+/// The type name a rendered line carries.
+priv fn type_name(code: u32) -> str {
+    if code == 1 { return "UInt16" }
+    if code == 2 { return "UInt32" }
+    if code == 3 { return "UInt64" }
+    if code == 4 { return "Hash128" }
+    if code == 5 { return "Hash256" }
+    if code == 6 { return "Amount" }
+    if code == 7 { return "Blob" }
+    if code == 8 { return "AccountID" }
+    if code == 10 { return "Int32" }
+    if code == 14 { return "STObject" }
+    if code == 15 { return "STArray" }
+    if code == 16 { return "UInt8" }
+    if code == 17 { return "Hash160" }
+    if code == 18 { return "PathSet" }
+    if code == 19 { return "Vector256" }
+    if code == 26 { return "Currency" }
+    "T${code}"
+}

@@ -1,0 +1,133 @@
+/// Tests for binary decoding. The fixture blobs come from xrpl-py
+/// 5.2.0. `crosscheck/decode.py` regenerates the corpus from xrpl-py
+/// live and compares the rendered lines whole, field by field.
+namespace xrpl;
+
+fn d_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn d_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(d_nibble(s.byte(i)) * 16u8 + d_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+fn d_plain() -> str {
+    "120000228000000024000c16d66140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+}
+
+test "a plain payment decodes field by field" {
+    match decode_blob(d_bytes(d_plain())) {
+        Option.Some(fields) => {
+            assert fields.len() == 8
+            match find_field(fields, 1, 2) {
+                Option.Some(f) => {
+                    match field_u16(f) {
+                        Option.Some(v) => assert v == 0,
+                        Option.None => assert false,
+                    }
+                }
+                Option.None => assert false,
+            }
+            match find_field(fields, 2, 4) {
+                Option.Some(f) => {
+                    match field_u32(f) {
+                        Option.Some(v) => assert v == 792278,
+                        Option.None => assert false,
+                    }
+                }
+                Option.None => assert false,
+            }
+            match find_field(fields, 6, 1) {
+                Option.Some(f) => {
+                    match field_amount(f) {
+                        Option.Some(a) => {
+                            assert a.native
+                            assert a.drops == 1000000
+                        }
+                        Option.None => assert false,
+                    }
+                }
+                Option.None => assert false,
+            }
+            match find_field(fields, 8, 1) {
+                Option.Some(f) => {
+                    match field_account(f) {
+                        Option.Some(s) => assert s == "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW",
+                        Option.None => assert false,
+                    }
+                }
+                Option.None => assert false,
+            }
+            // The re-encode returns the input bytes exactly.
+            assert std.enc.hex_str(reencode_fields(fields)) == d_plain()
+        }
+        Option.None => assert false,
+    }
+}
+
+test "a plain payment renders as the oracle renders it" {
+    match decode_blob(d_bytes(d_plain())) {
+        Option.Some(fields) => {
+            let want: str = "TransactionType UInt16 Payment\nFlags UInt32 2147483648\nSequence UInt32 792278\nAmount Amount 1000000\nFee Amount 10\nSigningPubKey Blob \nAccount AccountID rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW\nDestination AccountID r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"
+            assert render_fields(fields) == want
+        }
+        Option.None => assert false,
+    }
+}
+
+test "a memo-bearing payment decodes through the array machinery" {
+    let blob: str = "120000228000000024000c16d66140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191f9ea7c04747970657d0568656c6c6f7e0474657874e1ea7d05776f726c64e1f1"
+    match decode_blob(d_bytes(blob)) {
+        Option.Some(fields) => {
+            assert fields.len() == 9
+            match find_field(fields, 15, 9) {
+                Option.Some(memos) => {
+                    assert memos.children.len() == 2
+                    assert memos.children[0].children.len() == 3
+                    assert memos.children[1].children.len() == 1
+                    // MemoData of the first memo is "hello".
+                    let data: Field = memos.children[0].children[1]
+                    assert std.enc.hex_str(data.raw) == "68656c6c6f"
+                }
+                Option.None => assert false,
+            }
+            assert std.enc.hex_str(reencode_fields(fields)) == blob
+            let rendered: str = render_fields(fields)
+            assert rendered.len() > 0
+        }
+        Option.None => assert false,
+    }
+}
+
+test "broken and out-of-scope blobs refuse whole" {
+    // Truncated mid-field.
+    match decode_blob(d_bytes("12000022800000")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // Trailing garbage after a full object.
+    let blob: Vec<u8> = d_bytes(d_plain())
+    blob.push(0x00u8)
+    match decode_blob(blob) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // An unknown type code (99 in the high nibble of 0x30 is type 3;
+    // 0x09 is type 0 with field spill: type code follows as 200).
+    match decode_blob(d_bytes("09c80100")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // An MPT amount field refuses the whole blob: header 0x61,
+    // then the MPT leading byte, 8 value bytes, 24 issuance bytes.
+    match decode_blob(d_bytes("120000616000000000000f4240000000000000000000000000000000000000000000000000")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
