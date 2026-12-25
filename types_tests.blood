@@ -1,0 +1,162 @@
+/// Tests for the remaining core types. The expected byte strings
+/// come from xrpl-py 5.2.0. `crosscheck/types.py` regenerates the
+/// corpus from xrpl-py live and compares the driver output per type.
+namespace xrpl;
+
+fn ty_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn ty_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(ty_nibble(s.byte(i)) * 16u8 + ty_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+test "uint64 writes big-endian and renders as the oracle json" {
+    assert std.enc.hex_str(encode_u64(0)) == "0000000000000000"
+    assert std.enc.hex_str(encode_u64(1)) == "0000000000000001"
+    assert std.enc.hex_str(encode_u64(255)) == "00000000000000ff"
+    assert std.enc.hex_str(encode_u64(4294967295)) == "00000000ffffffff"
+    assert std.enc.hex_str(encode_u64(18446744073709551615)) == "ffffffffffffffff"
+    assert u64_json(255) == "00000000000000FF"
+    match decode_u64(ty_bytes("ffffffffffffffff")) {
+        Option.Some(v) => assert v == 18446744073709551615,
+        Option.None => assert false,
+    }
+    match decode_u64(ty_bytes("ffffffff")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
+
+test "int32 writes two's complement and refuses out of range" {
+    let cases: Vec<(i64, str)> = []
+    cases.push((0, "00000000"))
+    cases.push((1, "00000001"))
+    cases.push((-1, "ffffffff"))
+    cases.push((-2, "fffffffe"))
+    cases.push((2147483647, "7fffffff"))
+    cases.push((-2147483648, "80000000"))
+    for (v, hex) in cases {
+        match encode_i32(v) {
+            Option.Some(b) => assert std.enc.hex_str(b) == hex,
+            Option.None => assert false,
+        }
+        match decode_i32(ty_bytes(hex)) {
+            Option.Some(back) => assert back == v,
+            Option.None => assert false,
+        }
+    }
+    match encode_i32(2147483648) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    match encode_i32(-2147483649) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
+
+test "hash types check their exact lengths" {
+    let h128: Vec<u8> = ty_bytes("00112233445566778899aabbccddeeff")
+    match check_hash(h128, 4) {
+        Option.Some(b) => assert b.len() == 16,
+        Option.None => assert false,
+    }
+    match check_hash(h128, 5) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    let h192: Vec<u8> = ty_bytes("00112233445566778899aabbccddeeff0011223344556677")
+    match check_hash(h192, 21) {
+        Option.Some(b) => assert b.len() == 24,
+        Option.None => assert false,
+    }
+    let h256: Vec<u8> = ty_bytes("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+    match check_hash(h256, 5) {
+        Option.Some(b) => assert b.len() == 32,
+        Option.None => assert false,
+    }
+    match check_hash(h256, 99) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
+
+fn t_pathset_fixture() -> Vec<Vec<PathElement>> {
+    let acct_b: Vec<u8> = ty_bytes("629ccc144ac8464561f11d8870a57dc376a0d191")
+    let acct_a: Vec<u8> = ty_bytes("a8683dc013f856accdd629e0730e9fbb707d0d1b")
+    let usd: Vec<u8> = ty_bytes("0000000000000000000000005553440000000000")
+    let eur: Vec<u8> = ty_bytes("0000000000000000000000004555520000000000")
+    let path1: Vec<PathElement> = [PathElement {
+        type_bits: 0x01u8,
+        account: Option<Vec<u8>>.Some(acct_b),
+        currency: Option<Vec<u8>>.None,
+        issuer: Option<Vec<u8>>.None,
+    }]
+    let path2: Vec<PathElement> = [
+        PathElement {
+            type_bits: 0x30u8,
+            account: Option<Vec<u8>>.None,
+            currency: Option<Vec<u8>>.Some(usd),
+            issuer: Option<Vec<u8>>.Some(acct_a.clone()),
+        },
+        PathElement {
+            type_bits: 0x31u8,
+            account: Option<Vec<u8>>.Some(acct_a),
+            currency: Option<Vec<u8>>.Some(eur),
+            issuer: Option<Vec<u8>>.Some(ty_bytes("629ccc144ac8464561f11d8870a57dc376a0d191")),
+        },
+    ]
+    [path1, path2]
+}
+
+test "pathset serializes and parses as the oracle does" {
+    let want: str = "01629ccc144ac8464561f11d8870a57dc376a0d191ff300000000000000000000000005553440000000000a8683dc013f856accdd629e0730e9fbb707d0d1b31a8683dc013f856accdd629e0730e9fbb707d0d1b0000000000000000000000004555520000000000629ccc144ac8464561f11d8870a57dc376a0d19100"
+    match serialize_pathset(t_pathset_fixture()) {
+        Option.Some(bytes) => assert std.enc.hex_str(bytes) == want,
+        Option.None => assert false,
+    }
+    match parse_pathset(ty_bytes(want)) {
+        Option.Some(paths) => {
+            assert paths.len() == 2
+            assert paths[0].len() == 1
+            assert paths[1].len() == 2
+            assert paths[1][0].type_bits == 0x30u8
+            assert paths[1][1].type_bits == 0x31u8
+            // Round trip: the parse serializes back to the same bytes.
+            match serialize_pathset(paths) {
+                Option.Some(bytes) => assert std.enc.hex_str(bytes) == want,
+                Option.None => assert false,
+            }
+        }
+        Option.None => assert false,
+    }
+    // One empty path writes its terminator alone.
+    let empty_path: Vec<Vec<PathElement>> = [[]]
+    match serialize_pathset(empty_path) {
+        Option.Some(bytes) => assert std.enc.hex_str(bytes) == "00",
+        Option.None => assert false,
+    }
+    // The empty path set refuses, as the oracle raises on it.
+    let no_paths: Vec<Vec<PathElement>> = []
+    match serialize_pathset(no_paths) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // A step byte with outside bits refuses at parse.
+    match parse_pathset(ty_bytes("4000")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // Trailing bytes after the set terminator refuse.
+    match parse_pathset(ty_bytes("0000")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}

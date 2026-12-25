@@ -43,7 +43,107 @@ fn mk_payment_at(args: Vec<str>, at: u64) -> xrpl.Payment {
         source_tag: parse_opt(args[at + 8].clone()),
         signing_pubkey: unhex(args[at + 9].clone()),
         txn_signature: Option<Vec<u8>>.None,
+        memos: parse_memos(args, at + 10),
     }
+}
+
+// Memo triples ride after the pubkey word: three words per memo
+// (type, data, format), each a hex string or "-" for absent.
+fn parse_memos(args: Vec<str>, at: u64) -> Vec<xrpl.Memo> {
+    let out: Vec<xrpl.Memo> = []
+    let i: u64 = at
+    while i + 2 < args.len() {
+        out.push(xrpl.Memo {
+            memo_type: parse_memo_part(args[i].clone()),
+            memo_data: parse_memo_part(args[i + 1].clone()),
+            memo_format: parse_memo_part(args[i + 2].clone()),
+        })
+        i = i + 3
+    }
+    out
+}
+
+fn parse_memo_part(s: str) -> Option<Vec<u8>> {
+    if s == "-" { Option<Vec<u8>>.None } else { Option<Vec<u8>>.Some(unhex(s)) }
+}
+
+fn parse_i64(s: str) -> i64 {
+    let neg: bool = s.len() > 0 && s.byte(0) == 45u8
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            n = n * 10 + (c - 48u8).to_u64()
+        }
+        i = i + 1
+    }
+    if neg { 0 - n.to_i64() } else { n.to_i64() }
+}
+
+fn split_str(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == sep {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+fn parse_hex_part(s: str) -> Option<Vec<u8>> {
+    if s.len() == 0 { Option<Vec<u8>>.None } else { Option<Vec<u8>>.Some(unhex(s)) }
+}
+
+// PathSet spec: paths joined by ";", steps by ",", a step as
+// "bits:accthex:curhex:isshex" with an empty word for an absent part.
+fn parse_pathset_spec(spec: str) -> Option<Vec<Vec<xrpl.PathElement>>> {
+    let paths: Vec<Vec<xrpl.PathElement>> = []
+    for p in split_str(spec, 59u8) {
+        let path: Vec<xrpl.PathElement> = []
+        if p.len() > 0 {
+            for step in split_str(p, 44u8) {
+                let parts = split_str(step, 58u8)
+                if parts.len() != 4 { return Option<Vec<Vec<xrpl.PathElement>>>.None }
+                path.push(xrpl.PathElement {
+                    type_bits: parse_u64(parts[0].clone()).to_u8(),
+                    account: parse_hex_part(parts[1].clone()),
+                    currency: parse_hex_part(parts[2].clone()),
+                    issuer: parse_hex_part(parts[3].clone()),
+                })
+            }
+        }
+        paths.push(path)
+    }
+    Option<Vec<Vec<xrpl.PathElement>>>.Some(paths)
+}
+
+fn part_spec(part: Option<Vec<u8>>) -> str {
+    match part {
+        Option.Some(b) => std.enc.hex_str(b),
+        Option.None => "",
+    }
+}
+
+fn pathset_spec(paths: Vec<Vec<xrpl.PathElement>>) -> str {
+    let out: str = ""
+    let pi: u64 = 0
+    for path in paths {
+        if pi > 0 { out = "${out};" }
+        let si: u64 = 0
+        for el in path {
+            if si > 0 { out = "${out}," }
+            out = "${out}${el.type_bits}:${part_spec(el.account)}:${part_spec(el.currency)}:${part_spec(el.issuer)}"
+            si = si + 1
+        }
+        pi = pi + 1
+    }
+    out
 }
 
 fn flag01(b: bool) -> str {
@@ -231,6 +331,81 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.I
                     std.sys.Stdio.write_out("ISSUER ${classic_of(r.value.issuer)}\n")?
                 }
                 std.sys.Stdio.write_out("CONSUMED ${r.consumed}\n")?
+            }
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "decode" {
+        // decode <blobhex>: the rendered field lines, then the
+        // re-encoded bytes, or REFUSED.
+        let blob = unhex(args[1].clone())
+        match xrpl.decode_blob(blob) {
+            Option.Some(fields) => {
+                std.sys.Stdio.write_out("${xrpl.render_fields(fields)}\n")?
+                std.sys.Stdio.write_out("REENC ${std.enc.hex_str(xrpl.reencode_fields(fields))}\n")?
+            }
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "txid" {
+        // txid <blobhex>: the transaction ID of the signed blob.
+        let blob = unhex(args[1].clone())
+        std.sys.Stdio.write_out("TXID ${std.enc.hex_str(xrpl.tx_id(blob))}\n")?
+    } else if mode == "u64" {
+        let v = parse_u64(args[1].clone())
+        std.sys.Stdio.write_out("BYTES ${std.enc.hex_str(xrpl.encode_u64(v))}\n")?
+        std.sys.Stdio.write_out("JSON ${xrpl.u64_json(v)}\n")?
+    } else if mode == "u64dec" {
+        match xrpl.decode_u64(unhex(args[1].clone())) {
+            Option.Some(v) => std.sys.Stdio.write_out("VALUE ${v}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "i32" {
+        match xrpl.encode_i32(parse_i64(args[1].clone())) {
+            Option.Some(b) => std.sys.Stdio.write_out("BYTES ${std.enc.hex_str(b)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "i32dec" {
+        match xrpl.decode_i32(unhex(args[1].clone())) {
+            Option.Some(v) => std.sys.Stdio.write_out("VALUE ${v}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "hashck" {
+        let code = parse_u64(args[1].clone()).to_u32()
+        match xrpl.check_hash(unhex(args[2].clone()), code) {
+            Option.Some(b) => std.sys.Stdio.write_out("OK ${b.len()}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "pathset-enc" {
+        match parse_pathset_spec(args[1].clone()) {
+            Option.Some(paths) => {
+                match xrpl.serialize_pathset(paths) {
+                    Option.Some(b) => std.sys.Stdio.write_out("BYTES ${std.enc.hex_str(b)}\n")?
+                    Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+                }
+            }
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "pathset-dec" {
+        match xrpl.parse_pathset(unhex(args[1].clone())) {
+            Option.Some(paths) => std.sys.Stdio.write_out("SPEC ${pathset_spec(paths)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "xencode" {
+        // xencode <classic> <tag|-1> <testnet 0|1>
+        let tag: Option<u32> = parse_opt(args[2].clone())
+        let testnet: bool = args[3] == "1"
+        match xrpl.xaddress_from_classic(args[1].clone(), tag, testnet) {
+            Option.Some(x) => std.sys.Stdio.write_out("XADDR ${x}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "xdecode" {
+        match xrpl.xaddress_parts(args[1].clone()) {
+            Option.Some(p) => {
+                std.sys.Stdio.write_out("CLASSIC ${p.classic}\n")?
+                match p.tag {
+                    Option.Some(t) => std.sys.Stdio.write_out("TAG ${t}\n")?
+                    Option.None => std.sys.Stdio.write_out("TAG NONE\n")?
+                }
+                std.sys.Stdio.write_out("TESTNET ${flag01(p.testnet)}\n")?
             }
             Option.None => std.sys.Stdio.write_out("REFUSED\n")?
         }

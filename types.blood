@@ -1,0 +1,237 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// The remaining core types (`namespace xrpl`): UInt64, Hash128,
+/// Hash192, Int32, Currency, and PathSet, each with an encode and a
+/// decode held to xrpl-py parity.
+///
+/// - UInt64 writes 8 big-endian bytes. Its oracle JSON form is the
+///   16-character hex string; `u64_json` renders that form.
+/// - Int32 writes 4 big-endian two's-complement bytes. The encode
+///   takes an i64 and refuses outside the signed 32-bit range, as
+///   the oracle's to_bytes refuses.
+/// - The hash types write fixed lengths: Hash128 16 bytes, Hash192
+///   24 bytes, Hash256 32 bytes. No length prefix rides any of them;
+///   the InvoiceID field in a Payment blob proves the shape against
+///   the oracle. Encode and decode both check the length exactly.
+/// - Currency stands in `amounts.blood`, not here. The oracle
+///   defines the currency form inside its amount codec, and the
+///   package follows the oracle's layout: `currency_bytes` and
+///   `currency_render` carry the type.
+/// - PathSet writes the wire shape only. A path is a list of steps.
+///   A step carries a type byte and up to three 20-byte parts, in
+///   account, currency, issuer order, present exactly when the
+///   matching bit stands set: 0x01 account, 0x10 currency, 0x20
+///   issuer. Both production codecs (xrpl-py and
+///   ripple-binary-codec) write 0xFF between paths and 0x00 at the
+///   end of the set, and this file mirrors them; the separator
+///   names in the wild run the other way, and the codecs win. An
+///   empty path set refuses, as the oracle's constructor raises on
+///   it. A path with zero steps writes its terminator alone. Path
+///   computation, path ordering rules, and step semantics stand
+///   outside this file: it moves the wire shape and nothing more.
+///
+/// Tests: `types_tests.blood`, plus `crosscheck/types.py`.
+namespace xrpl;
+
+/// One step in a path. The parts stand present exactly when the
+/// matching `type_bits` bit stands set.
+pub struct PathElement {
+    pub type_bits: u8
+    pub account: Option<Vec<u8>>
+    pub currency: Option<Vec<u8>>
+    pub issuer: Option<Vec<u8>>
+}
+
+/// The 8 big-endian bytes of a UInt64.
+pub fn encode_u64(v: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u32 = 0
+    while i < 8 {
+        out.push(((v >> ((7 - i) * 8)) & 0xff).to_u8())
+        i = i + 1
+    }
+    out
+}
+
+/// Reads a UInt64 from exactly 8 bytes.
+pub fn decode_u64(bytes: Vec<u8>) -> Option<u64> {
+    if bytes.len() != 8 { return Option<u64>.None }
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = (v << 8) | bytes[i].to_u64()
+        i = i + 1
+    }
+    Option<u64>.Some(v)
+}
+
+/// The oracle's JSON form of a UInt64: 16 uppercase hex characters.
+pub fn u64_json(v: u64) -> str {
+    hex_upper(encode_u64(v))
+}
+
+/// The 4 big-endian two's-complement bytes of an Int32. Refuses
+/// outside -2^31..2^31-1, as the oracle refuses.
+pub fn encode_i32(v: i64) -> Option<Vec<u8>> {
+    if v < -2147483648 || v > 2147483647 { return Option<Vec<u8>>.None }
+    let bits: u64 = if v < 0 { (v + 4294967296).to_u64() } else { v.to_u64() }
+    let out: Vec<u8> = []
+    let i: u32 = 0
+    while i < 4 {
+        out.push(((bits >> ((3 - i) * 8)) & 0xff).to_u8())
+        i = i + 1
+    }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// Reads an Int32 from exactly 4 bytes.
+pub fn decode_i32(bytes: Vec<u8>) -> Option<i64> {
+    if bytes.len() != 4 { return Option<i64>.None }
+    let bits: u64 = 0
+    let i: u64 = 0
+    while i < 4 {
+        bits = (bits << 8) | bytes[i].to_u64()
+        i = i + 1
+    }
+    if bits >= 2147483648 {
+        Option<i64>.Some(bits.to_i64() - 4294967296)
+    } else {
+        Option<i64>.Some(bits.to_i64())
+    }
+}
+
+/// Checks a hash value against its type length: 16 bytes for
+/// Hash128, 24 for Hash192, 32 for Hash256. The wire form is the
+/// bytes themselves, so the check is the whole codec for these
+/// types; both directions call it.
+pub fn check_hash(bytes: Vec<u8>, type_code: u32) -> Option<Vec<u8>> {
+    let want: u64 = if type_code == 4 {
+        16
+    } else if type_code == 21 {
+        24
+    } else if type_code == 5 {
+        32
+    } else {
+        return Option<Vec<u8>>.None
+    }
+    if bytes.len() != want { return Option<Vec<u8>>.None }
+    Option<Vec<u8>>.Some(bytes.clone())
+}
+
+/// Serializes a PathSet: each path's steps in order, 0xFF between
+/// paths, 0x00 at the end of the set. Refuses an empty path set, a
+/// step whose type byte disagrees with its parts, and a part that
+/// is not 20 bytes.
+pub fn serialize_pathset(paths: Vec<Vec<PathElement>>) -> Option<Vec<u8>> {
+    if paths.len() == 0 { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    let pi: u64 = 0
+    for path in paths {
+        for el in path {
+            let bits: u8 = 0u8
+            match el.account {
+                Option.Some(id) => {
+                    if id.len() != 20 { return Option<Vec<u8>>.None }
+                    bits = bits | 0x01u8
+                }
+                Option.None => {}
+            }
+            match el.currency {
+                Option.Some(c) => {
+                    if c.len() != 20 { return Option<Vec<u8>>.None }
+                    bits = bits | 0x10u8
+                }
+                Option.None => {}
+            }
+            match el.issuer {
+                Option.Some(id) => {
+                    if id.len() != 20 { return Option<Vec<u8>>.None }
+                    bits = bits | 0x20u8
+                }
+                Option.None => {}
+            }
+            if bits != el.type_bits { return Option<Vec<u8>>.None }
+            out.push(el.type_bits)
+            match el.account {
+                Option.Some(id) => { for b in id { out.push(b) } }
+                Option.None => {}
+            }
+            match el.currency {
+                Option.Some(c) => { for b in c { out.push(b) } }
+                Option.None => {}
+            }
+            match el.issuer {
+                Option.Some(id) => { for b in id { out.push(b) } }
+                Option.None => {}
+            }
+        }
+        pi = pi + 1
+        if pi < paths.len() {
+            out.push(0xffu8)
+        } else {
+            out.push(0x00u8)
+        }
+    }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// Parses a PathSet from its wire bytes. The bytes must end at the
+/// set terminator: trailing bytes refuse, as does a step byte with
+/// bits outside 0x01, 0x10, and 0x20.
+pub fn parse_pathset(bytes: Vec<u8>) -> Option<Vec<Vec<PathElement>>> {
+    let paths: Vec<Vec<PathElement>> = []
+    let current: Vec<PathElement> = []
+    let pos: u64 = 0
+    loop {
+        if pos >= bytes.len() { return Option<Vec<Vec<PathElement>>>.None }
+        let t: u8 = bytes[pos]
+        pos = pos + 1
+        if t == 0x00u8 {
+            paths.push(current)
+            if pos != bytes.len() { return Option<Vec<Vec<PathElement>>>.None }
+            return Option<Vec<Vec<PathElement>>>.Some(paths)
+        }
+        if t == 0xffu8 {
+            paths.push(current)
+            current = []
+        } else {
+            if (t & 0xceu8) != 0 { return Option<Vec<Vec<PathElement>>>.None }
+            let acct: Option<Vec<u8>> = Option<Vec<u8>>.None
+            let cur: Option<Vec<u8>> = Option<Vec<u8>>.None
+            let iss: Option<Vec<u8>> = Option<Vec<u8>>.None
+            if (t & 0x01u8) != 0 {
+                match take20(bytes, pos) {
+                    Option.Some(part) => { acct = Option<Vec<u8>>.Some(part); pos = pos + 20 }
+                    Option.None => return Option<Vec<Vec<PathElement>>>.None,
+                }
+            }
+            if (t & 0x10u8) != 0 {
+                match take20(bytes, pos) {
+                    Option.Some(part) => { cur = Option<Vec<u8>>.Some(part); pos = pos + 20 }
+                    Option.None => return Option<Vec<Vec<PathElement>>>.None,
+                }
+            }
+            if (t & 0x20u8) != 0 {
+                match take20(bytes, pos) {
+                    Option.Some(part) => { iss = Option<Vec<u8>>.Some(part); pos = pos + 20 }
+                    Option.None => return Option<Vec<Vec<PathElement>>>.None,
+                }
+            }
+            current.push(PathElement {
+                type_bits: t, account: acct, currency: cur, issuer: iss,
+            })
+        }
+    }
+}
+
+priv fn take20(bytes: Vec<u8>, pos: u64) -> Option<Vec<u8>> {
+    if pos + 20 > bytes.len() { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 20 {
+        out.push(bytes[pos + i])
+        i = i + 1
+    }
+    Option<Vec<u8>>.Some(out)
+}
