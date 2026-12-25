@@ -1,0 +1,62 @@
+/// Tests for XRPL key derivation and account IDs. The vectors come from
+/// xrpl-py 5.2.2 over fixed, published test entropies; the same vectors
+/// stand in `crosscheck/keys_vectors.json`, and `crosscheck/keys.py`
+/// regenerates them from xrpl-py live and compares the driver output.
+/// These entropies are test fixtures. They guard no account.
+namespace xrpl;
+
+fn t_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn t_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(t_nibble(s.byte(i)) * 16u8 + t_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+test "entropy 000102..0f derives the xrpl-py keypair and address" {
+    let entropy = t_bytes("000102030405060708090a0b0c0d0e0f")
+    let seed32 = ed25519_private_from_entropy(entropy)
+    assert std.enc.hex_str(seed32) == "daa295beed4e2ee94c24015b56af626b4f21ef9f44f2b3d40fc41c90900a6bf1"
+    let pub = std.crypto.ed25519_public(seed32)
+    assert std.enc.hex_str(ed25519_signing_pubkey(pub)) == "ed951bf8b3b7c8aa4bc1b91790fc1b3ff7155cd729c2e6f038a93f5f3b9035dd85"
+    assert std.enc.hex_str(account_id(ed25519_signing_pubkey(pub))) == "a8683dc013f856accdd629e0730e9fbb707d0d1b"
+    assert ed25519_address_from_entropy(entropy) == "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"
+}
+
+test "zero entropy derives the xrpl-py keypair and address" {
+    let entropy = t_bytes("00000000000000000000000000000000")
+    let seed32 = ed25519_private_from_entropy(entropy)
+    assert std.enc.hex_str(seed32) == "0b6cbac838dfe7f47ea1bd0df00ec282fdf45510c92161072ccfb84035390c4d"
+    assert ed25519_address_from_entropy(entropy) == "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"
+}
+
+test "seed strings round-trip and decode to the same entropy" {
+    let entropy = t_bytes("000102030405060708090a0b0c0d0e0f")
+    assert encode_ed25519_seed(entropy) == "sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n"
+    assert encode_family_seed(entropy) == "sp6JdwovBCsiwnMhXuvZGZtPUoGVj"
+    match seed_entropy("sEdSJHdnVumf99WfaHTnU8DaQkx5Q4n") {
+        Option.Some(e) => assert std.enc.hex_str(e) == "000102030405060708090a0b0c0d0e0f"
+        Option.None => assert false
+    }
+    match seed_entropy("sp6JdwovBCsiwnMhXuvZGZtPUoGVj") {
+        Option.Some(e) => assert std.enc.hex_str(e) == "000102030405060708090a0b0c0d0e0f"
+        Option.None => assert false
+    }
+}
+
+test "base58check refuses a corrupted address" {
+    match base58check_decode("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRX") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match base58check_decode("rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtR0") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}

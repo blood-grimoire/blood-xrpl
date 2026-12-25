@@ -1,0 +1,235 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// XRPL key derivation, account IDs, and classic addresses
+/// (`namespace xrpl`).
+///
+/// Scope: Ed25519 family seeds, exactly as xrpl-py 5.2.2 derives them.
+/// The secp256k1 family derivation lands with the secp256k1 piece.
+///
+/// The chain, byte for byte as xrpl-py runs it:
+/// 1. A seed carries 16 bytes of entropy.
+/// 2. The Ed25519 private key seed is the first 32 bytes of SHA-512 of
+///    the entropy.
+/// 3. The public key is the RFC 8032 key of that private seed, from
+///    `std.crypto.ed25519`.
+/// 4. The SigningPubKey form prefixes one byte 0xED to the public key.
+/// 5. The account ID is RIPEMD-160 of SHA-256 of the 33-byte form.
+/// 6. The classic address is base58check of version byte 0x00 plus the
+///    account ID, in the XRPL base58 alphabet. A Bitcoin alphabet
+///    produces wrong addresses with no error; the alphabet below is
+///    XRPL's, and the cross-check pins it.
+///
+/// Seed strings: a family seed is base58check of 0x21 plus the entropy.
+/// An Ed25519 seed is base58check of 0x01 0xE1 0x4B plus the entropy.
+///
+/// This file claims no constant-time behavior. Key material passes
+/// through plain buffers. Lab-grade only: throwaway testnet keys only.
+/// Tests: `keys_tests.blood`, plus `crosscheck/keys.py`.
+namespace xrpl;
+
+/// The XRPL base58 alphabet. Order matters; this is not Bitcoin's.
+priv const B58_ALPHABET: str = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
+
+/// Derives the Ed25519 private key seed from 16 bytes of seed entropy:
+/// the first 32 bytes of SHA-512 of the entropy.
+pub fn ed25519_private_from_entropy(entropy: [u8]) -> [u8; 32] requires entropy.len == 16 {
+    let digest: [u8; 64] = std.crypto.sha512(entropy)
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = digest[i] }
+    out
+}
+
+/// The 33-byte SigningPubKey form of an Ed25519 public key:
+/// one byte 0xED plus the 32-byte key.
+pub fn ed25519_signing_pubkey(public_key: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0xedu8)
+    for i in 0..32 { out.push(public_key[i]) }
+    out
+}
+
+/// The 20-byte account ID of a 33-byte SigningPubKey form:
+/// RIPEMD-160 of SHA-256 of the form. Both XRPL key types use this rule.
+pub fn account_id(signing_pubkey: [u8]) -> [u8; 20] requires signing_pubkey.len == 33 {
+    ripemd160(std.crypto.sha256(signing_pubkey))
+}
+
+/// The full Ed25519 chain in one call: entropy in, classic address out.
+pub fn ed25519_address_from_entropy(entropy: [u8]) -> str requires entropy.len == 16 {
+    let seed32: [u8; 32] = ed25519_private_from_entropy(entropy)
+    let pub: [u8; 32] = std.crypto.ed25519_public(seed32)
+    classic_address(account_id(ed25519_signing_pubkey(pub)))
+}
+
+/// The classic address of a 20-byte account ID:
+/// base58check of version byte 0x00 plus the account ID.
+pub fn classic_address(id: [u8; 20]) -> str {
+    let payload: Vec<u8> = []
+    payload.push(0u8)
+    for i in 0..20 { payload.push(id[i]) }
+    base58check_encode(payload)
+}
+
+/// Encodes a payload as base58check in the XRPL alphabet.
+/// The checksum is the first 4 bytes of SHA-256 of SHA-256 of the
+/// payload. Leading zero bytes encode as leading copies of the first
+/// alphabet character.
+pub fn base58check_encode(payload: [u8]) -> str {
+    let check: [u8; 32] = std.crypto.sha256(std.crypto.sha256(payload))
+    let full: Vec<u8> = []
+    for i in 0..payload.len() { full.push(payload[i]) }
+    for i in 0..4 { full.push(check[i]) }
+    base58_encode(full)
+}
+
+/// Decodes a base58check string in the XRPL alphabet and verifies the
+/// checksum. Returns the payload on success, None on any fault: a
+/// character outside the alphabet, a short input, or a bad checksum.
+pub fn base58check_decode(text: str) -> Option<Vec<u8>> {
+    let full: Option<Vec<u8>> = base58_decode(text)
+    match full {
+        Option.Some(bytes) => {
+            if bytes.len() < 5 { return Option<Vec<u8>>.None }
+            let n: u64 = bytes.len()
+            let payload: Vec<u8> = []
+            for i in 0..n - 4 { payload.push(bytes[i]) }
+            let check: [u8; 32] = std.crypto.sha256(std.crypto.sha256(payload))
+            let i: u64 = 0
+            while i < 4 {
+                if bytes[n - 4 + i] != check[i] { return Option<Vec<u8>>.None }
+                i = i + 1
+            }
+            Option<Vec<u8>>.Some(payload)
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// Extracts the 16 entropy bytes from a seed string.
+/// Accepts the family form (prefix 0x21) and the Ed25519 form
+/// (prefix 0x01 0xE1 0x4B). Returns None for any other shape.
+pub fn seed_entropy(seed: str) -> Option<Vec<u8>> {
+    match base58check_decode(seed) {
+        Option.Some(payload) => {
+            if payload.len() == 17 && payload[0] == 0x21u8 {
+                let entropy: Vec<u8> = []
+                for i in 1..17 { entropy.push(payload[i]) }
+                Option<Vec<u8>>.Some(entropy)
+            } else if payload.len() == 19 && payload[0] == 0x01u8 && payload[1] == 0xe1u8 && payload[2] == 0x4bu8 {
+                let entropy: Vec<u8> = []
+                for i in 3..19 { entropy.push(payload[i]) }
+                Option<Vec<u8>>.Some(entropy)
+            } else {
+                Option<Vec<u8>>.None
+            }
+        }
+        Option.None => Option<Vec<u8>>.None
+    }
+}
+
+/// Encodes 16 entropy bytes as an Ed25519 seed string
+/// (prefix 0x01 0xE1 0x4B).
+pub fn encode_ed25519_seed(entropy: [u8]) -> str requires entropy.len == 16 {
+    let payload: Vec<u8> = []
+    payload.push(0x01u8)
+    payload.push(0xe1u8)
+    payload.push(0x4bu8)
+    for i in 0..16 { payload.push(entropy[i]) }
+    base58check_encode(payload)
+}
+
+/// Encodes 16 entropy bytes as a family seed string (prefix 0x21).
+pub fn encode_family_seed(entropy: [u8]) -> str requires entropy.len == 16 {
+    let payload: Vec<u8> = []
+    payload.push(0x21u8)
+    for i in 0..16 { payload.push(entropy[i]) }
+    base58check_encode(payload)
+}
+
+/// Plain base58 encoding in the XRPL alphabet, no checksum.
+pub fn base58_encode(data: [u8]) -> str {
+    let zeros: u64 = 0
+    while zeros < data.len() && data[zeros] == 0u8 { zeros = zeros + 1 }
+    // Big-number conversion: digits hold base-58 remainders, low first.
+    let digits: Vec<u8> = []
+    for i in zeros..data.len() {
+        let carry: u32 = data[i].to_u32()
+        let j: u64 = 0
+        while j < digits.len() {
+            carry = carry + 256 * digits[j].to_u32()
+            digits[j] = (carry % 58).to_u8()
+            carry = carry / 58
+            j = j + 1
+        }
+        while carry > 0 {
+            digits.push((carry % 58).to_u8())
+            carry = carry / 58
+        }
+    }
+    let out: Vec<u8> = []
+    let z: u64 = 0
+    while z < zeros {
+        out.push(B58_ALPHABET.byte(0))
+        z = z + 1
+    }
+    let k: u64 = digits.len()
+    while k > 0 {
+        out.push(B58_ALPHABET.byte(digits[k - 1].to_u64()))
+        k = k - 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Plain base58 decoding in the XRPL alphabet, no checksum.
+/// Returns None when a character sits outside the alphabet.
+pub fn base58_decode(text: str) -> Option<Vec<u8>> {
+    let zeros: u64 = 0
+    while zeros < text.len() && text.byte(zeros) == B58_ALPHABET.byte(0) { zeros = zeros + 1 }
+    // Big-number conversion: digits hold base-256 remainders, low first.
+    let digits: Vec<u8> = []
+    let i: u64 = zeros
+    while i < text.len() {
+        let digit: Option<u32> = b58_value(text.byte(i))
+        match digit {
+            Option.Some(v) => {
+                let carry: u32 = v
+                let j: u64 = 0
+                while j < digits.len() {
+                    carry = carry + 58 * digits[j].to_u32()
+                    digits[j] = (carry % 256).to_u8()
+                    carry = carry / 256
+                    j = j + 1
+                }
+                while carry > 0 {
+                    digits.push((carry % 256).to_u8())
+                    carry = carry / 256
+                }
+            }
+            Option.None => return Option<Vec<u8>>.None
+        }
+        i = i + 1
+    }
+    let out: Vec<u8> = []
+    let z: u64 = 0
+    while z < zeros {
+        out.push(0u8)
+        z = z + 1
+    }
+    let k: u64 = digits.len()
+    while k > 0 {
+        out.push(digits[k - 1])
+        k = k - 1
+    }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// The base-58 value of one alphabet byte, or None outside the alphabet.
+priv fn b58_value(c: u8) -> Option<u32> {
+    let i: u64 = 0
+    while i < 58 {
+        if B58_ALPHABET.byte(i) == c { return Option<u32>.Some(i.to_u32()) }
+        i = i + 1
+    }
+    Option<u32>.None
+}

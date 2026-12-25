@@ -8,6 +8,7 @@ namespace xrpl_driver
 // Modes:
 //   ripemd160 <hex>            digest of the hex-decoded input
 //   ripemd160-fill <count>     digest of <count> copies of byte 0x61
+//   derive <entropy-hex>       Ed25519 derivation chain, labeled lines
 
 fn nibble(c: u8) -> u8 {
     if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
@@ -39,6 +40,17 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     if mode == "ripemd160" {
         let data = unhex(args[1].clone())
         std.sys.Stdio.write_out("${std.enc.hex_str(xrpl.ripemd160(data))}\n")?
+    } else if mode == "derive" {
+        let entropy = unhex(args[1].clone())
+        let seed32 = xrpl.ed25519_private_from_entropy(entropy)
+        let pub = std.crypto.ed25519_public(seed32)
+        let spk = xrpl.ed25519_signing_pubkey(pub)
+        std.sys.Stdio.write_out("PRIVATE_SEED ${std.enc.hex_str(seed32)}\n")?
+        std.sys.Stdio.write_out("PUBLIC_KEY ${std.enc.hex_str(spk)}\n")?
+        std.sys.Stdio.write_out("ACCOUNT_ID ${std.enc.hex_str(xrpl.account_id(spk))}\n")?
+        std.sys.Stdio.write_out("ADDRESS ${xrpl.ed25519_address_from_entropy(entropy)}\n")?
+        std.sys.Stdio.write_out("SEED_ED25519 ${xrpl.encode_ed25519_seed(entropy)}\n")?
+        std.sys.Stdio.write_out("SEED_FAMILY ${xrpl.encode_family_seed(entropy)}\n")?
     } else if mode == "ripemd160-fill" {
         let count = parse_u64(args[1].clone())
         let data: Vec<u8> = []
