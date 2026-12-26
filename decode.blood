@@ -29,10 +29,15 @@
 /// `<path> <type name> <value>`. Paths join object fields with dots
 /// and array elements with [index]. The cross-check renders the
 /// xrpl-py decode of the same blob into the same lines and compares
-/// them whole. TransactionType renders as its type name. Other
-/// UInt16 fields render as numbers, including LedgerEntryType,
-/// which the oracle renders as a name: a known render divergence,
-/// confined to ledger entry blobs, which this batch does not read.
+/// them whole. TransactionType renders as its type name.
+///
+/// Batch B: the decoder runs on the generated definitions tables
+/// in `fields.blood`. Field names, type names, wire classes, fixed
+/// lengths, transaction type names, and ledger entry type names
+/// all come from the one generated file. LedgerEntryType now
+/// renders as its name, as the oracle renders it; the Batch A
+/// divergence on that field stands closed, and a ledger entry
+/// fixture in the decode corpus proves the closure.
 ///
 /// Tests: `decode_tests.blood`, plus `crosscheck/decode.py`.
 namespace xrpl;
@@ -153,7 +158,7 @@ priv fn render_into(mut lines: Vec<str>, fields: Vec<Field>, prefix: str) {
         let name: str = field_name(f.type_code, f.field_code)
         let label: str = if name.len() > 0 { name } else { "T${f.type_code}F${f.field_code}" }
         let path: str = if prefix.len() > 0 { "${prefix}.${label}" } else { label }
-        lines.push("${path} ${type_name(f.type_code)} ${render_value(f, label)}")
+        lines.push("${path} ${render_type_name(f.type_code)} ${render_value(f, label)}")
         if f.type_code == 14 {
             render_into(mut lines, f.children, path)
         }
@@ -163,7 +168,7 @@ priv fn render_into(mut lines: Vec<str>, fields: Vec<Field>, prefix: str) {
                 let el_name: str = field_name(el.type_code, el.field_code)
                 let el_label: str = if el_name.len() > 0 { el_name } else { "T${el.type_code}F${el.field_code}" }
                 let el_path: str = "${path}[${i}].${el_label}"
-                lines.push("${el_path} ${type_name(el.type_code)} ${render_value(el, el_label)}")
+                lines.push("${el_path} ${render_type_name(el.type_code)} ${render_value(el, el_label)}")
                 render_into(mut lines, el.children, el_path)
                 i = i + 1
             }
@@ -177,6 +182,10 @@ priv fn render_value(f: Field, label: str) -> str {
             Option.Some(v) => {
                 if label == "TransactionType" {
                     let name: str = tx_type_name(v)
+                    if name.len() > 0 { return name }
+                }
+                if label == "LedgerEntryType" {
+                    let name: str = ledger_entry_name(v)
                     if name.len() > 0 { return name }
                 }
                 "${v}"
@@ -359,17 +368,18 @@ priv fn parse_field(bytes: Vec<u8>, pos: u64) -> Option<(Field, u64)> {
 /// Reads one field's value by type code. Returns the raw value
 /// bytes, the parsed children (STObject and STArray only), and the
 /// position after the value.
+///
+/// Batch B: the dispatch runs on the generated wire tables in
+/// `fields.blood`. The wire class and the fixed length come from
+/// the definitions, not from constants in this file. This function
+/// keeps only the wire shapes themselves: fixed, variable length,
+/// amount, object, array, path set, vector. A type code whose class
+/// the tables do not give (0, unknown to the definitions) or give
+/// as refused (8) fails the whole decode, as before.
 priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>, Vec<Field>, u64)> {
-    if type_code == 1 { return take_fixed(bytes, pos, 2) }
-    if type_code == 2 || type_code == 10 { return take_fixed(bytes, pos, 4) }
-    if type_code == 3 { return take_fixed(bytes, pos, 8) }
-    if type_code == 16 { return take_fixed(bytes, pos, 1) }
-    if type_code == 4 { return take_fixed(bytes, pos, 16) }
-    if type_code == 21 { return take_fixed(bytes, pos, 24) }
-    if type_code == 5 { return take_fixed(bytes, pos, 32) }
-    if type_code == 17 { return take_fixed(bytes, pos, 20) }
-    if type_code == 26 { return take_fixed(bytes, pos, 20) }
-    if type_code == 6 {
+    let class: u32 = type_wire_class(type_code)
+    if class == 1 { return take_fixed(bytes, pos, type_fixed_len(type_code)) }
+    if class == 3 {
         // Amount: the form rides the first byte, as in read_amount.
         match read_amount(bytes, pos) {
             Option.Some(r) => {
@@ -378,7 +388,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
             }
             Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
         }
-    } else if type_code == 7 || type_code == 8 {
+    } else if class == 2 {
         match read_vlen(bytes, pos) {
             Option.Some((len, after)) => {
                 match take(bytes, after, len) {
@@ -390,7 +400,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
             }
             Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
         }
-    } else if type_code == 19 {
+    } else if class == 7 {
         match read_vlen(bytes, pos) {
             Option.Some((len, after)) => {
                 if len % 32 != 0 { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
@@ -403,7 +413,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
             }
             Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
         }
-    } else if type_code == 14 {
+    } else if class == 4 {
         match parse_fields(bytes, pos, true) {
             Option.Some((children, next)) => {
                 Option<(Vec<u8>, Vec<Field>, u64)>.Some(
@@ -411,7 +421,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
             }
             Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
         }
-    } else if type_code == 15 {
+    } else if class == 5 {
         let children: Vec<Field> = []
         let p: u64 = pos
         loop {
@@ -429,7 +439,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
                 Option.None => return Option<(Vec<u8>, Vec<Field>, u64)>.None,
             }
         }
-    } else if type_code == 18 {
+    } else if class == 6 {
         // PathSet: scan steps to the set end. Both production
         // codecs (xrpl-py and ripple-binary-codec) write 0xFF
         // between paths and 0x00 at the end of the set; the scan
@@ -566,23 +576,12 @@ priv fn write_field_header(mut out: Vec<u8>, type_code: u32, field_code: u32) {
     }
 }
 
-/// The type name a rendered line carries.
-priv fn type_name(code: u32) -> str {
-    if code == 1 { return "UInt16" }
-    if code == 2 { return "UInt32" }
-    if code == 3 { return "UInt64" }
-    if code == 4 { return "Hash128" }
-    if code == 5 { return "Hash256" }
-    if code == 6 { return "Amount" }
-    if code == 7 { return "Blob" }
-    if code == 8 { return "AccountID" }
-    if code == 10 { return "Int32" }
-    if code == 14 { return "STObject" }
-    if code == 15 { return "STArray" }
-    if code == 16 { return "UInt8" }
-    if code == 17 { return "Hash160" }
-    if code == 18 { return "PathSet" }
-    if code == 19 { return "Vector256" }
-    if code == 26 { return "Currency" }
-    "T${code}"
+/// The type name a rendered line carries. The table is generated:
+/// `type_name` in `fields.blood` comes from the definitions. A code
+/// the definitions do not name renders as T<code>; such a field can
+/// only reach the renderer through a hand-built Field value, since
+/// the wire walk refuses unnamed type codes.
+priv fn render_type_name(code: u32) -> str {
+    let name: str = type_name(code)
+    if name.len() > 0 { name } else { "T${code}" }
 }

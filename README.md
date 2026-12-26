@@ -264,6 +264,111 @@ design. The two-program shape is the honest shape under that rule.
   fresh seed by design. The account is a throwaway. Its 100 XRP is
   testnet faucet money and stays where it sits.
 
+## Batch B — the definitions-driven codec and the read frame
+
+Batch B ran on 2026-12-25. Its package work has four items. The
+batch also cast thirteen read spells in their own repos. The book
+(the grimoire repo) carries the roster. This section carries the
+package receipts.
+
+### Item 1 — The codec grows definitions-driven
+
+`crosscheck/gen_fields.py` now generates the whole definition
+surface from the xrpl-py definitions. It emits field names, type
+names, wire classes, and fixed lengths. It emits transaction
+type names. It emits ledger entry type names. The generator
+refuses loudly when the definitions name a type the wire table
+cannot classify. The refusal fired on the first run of the
+batch. The classification now stands in the generator, in the
+open: fixed-length types carry their lengths; Number and the
+pseudo types carry wire class 8, which means named and refused,
+with no wire reader.
+
+`fields.blood` regenerated: 351 field names, 31 types, 82
+transaction types, 31 ledger entry types, 0 collisions.
+
+`decode.blood` dispatches on the generated tables. The
+hand-written per-type code is gone. A LedgerEntryType value now
+renders by name. Batch A rendered it as a number, and the
+oracle rendered it as a name. The divergence stood confined to
+ledger-entry blobs. This item closes it, with proof in item 2.
+
+### Item 2 — The regression, whole
+
+The refactor does not get to break a single proven field. Every
+prior suite re-ran after the refactor, at its Batch A count:
+ripemd160 9/9, keys 30/30, codec 15/15, sign 18/18, secp256k1
+40/40, amounts 293/293, types 81/81, tx-ID 4/4, X-address
+103/103, decode 161/161.
+
+The decode corpus then grew. An AccountRoot ledger-entry
+fixture joined it. The decode cross-check now stands at 171/171
+across 15 blobs. The new fixture carries the LedgerEntryType
+name rendering, so the fix of item 1 has a corpus witness.
+
+### Item 3 — A second oracle: the xrpl.js fixtures
+
+From this batch on, cross-checks run against two oracles where
+fixtures exist. The second oracle is the xrpl.js fixture corpus
+(the data-driven tests of ripple-binary-codec), vendored at
+`crosscheck/fixtures-js/` with its provenance file.
+`crosscheck/jsfixtures.py` runs it.
+
+The verdict: agreement on all three legs. The xrpl-py encoding
+equals the xrpl.js fixture blob on 18/18 whole objects. The
+Blood render covers 157/157 lines. The Blood re-encode
+reproduces 18/18 blobs. Zero disagreements stand between the
+oracles on this corpus.
+
+A definitions diff tool stands beside it
+(`crosscheck/gen_diff.py`). Its demonstration run compared the
+xrpl-py 5.2.0 definitions against the definitions file shipped
+in ripple-binary-codec 2.11.1. The run found 0 differences: 31
+types, 361 fields, 83 transaction types, and 32 ledger entry
+types on both sides. Batch D's Xahau delta rides this tool: a
+definitions swap, proven as a diff before it lands as code.
+
+### Item 4 — The read frame
+
+`readframe.blood` carries the frame the read family shares.
+
+The NetworkConfig struct names a network once: its name, its
+network ID, its X-address version, its reserve and fee figures,
+and its node. Two configurations stand written. The XRPL
+testnet configuration carries values read from that network.
+The Xahau testnet configuration carries network ID 21338 and
+zeros for its reserve and fee figures. The zeros are a
+confession, not a default: the values are not yet read from
+that network, and Batch D fills them when it reads them.
+
+The pagination walker carries the marker laws. A page with no
+marker ends the walk. A marker equal to the previous page's
+marker stops the walk as stuck. A page cap stops the walk as
+stuck. The walker's laws stand as pure functions with their own
+tests, and Blood Holdings embeds them under identical test
+vectors, so the spell and the package cannot drift silently.
+
+`DESIGN.md` carries the batch's design notes: the NetworkConfig
+contract for Batch C autofill (no configuration, no autofill),
+the formal transport effect (one read operation, a read-method
+allowlist as the read-only enforcement, byte cap and timeout
+riding the transport, no retries), the pagination note, and the
+definitions-driven codec note.
+
+Package verification at the batch's close: `blood check` ok,
+`blood lint` 0 findings, `blood test` 43/43. The count stood at
+37 before the batch. The read frame added 6.
+
+### The read family
+
+Thirteen spells cast on this frame and this codec: Beacon,
+Toll, Height, Ties, Holdings, Chronicle, Relic, Market, Flow,
+Echo, Consensus, Mirror, and Oracle. Each stands in its own repo
+with its own receipts. Echo carries this package's codec as
+byte-pinned copies, and its cross-check proves the pinning on
+every run. The grimoire repo carries the roster and the
+coverage matrix.
+
 ## Run the checks
 
 - `blood check` and `blood test` at the repo root. Set the secp

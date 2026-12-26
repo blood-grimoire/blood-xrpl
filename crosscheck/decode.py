@@ -98,6 +98,17 @@ def fixtures(encode):
         "SetFlag": 5,
     }
     out["accountset domain blob + uint8"] = encode(acct_set)
+    acct_root = {
+        "LedgerEntryType": "AccountRoot",
+        "Account": A,
+        "Balance": "98999990",
+        "Flags": 0,
+        "OwnerCount": 0,
+        "PreviousTxnID": "AB" * 32,
+        "PreviousTxnLgrSeq": 792431,
+        "Sequence": 792138,
+    }
+    out["accountroot ledger entry"] = encode(acct_root)
     return out
 
 

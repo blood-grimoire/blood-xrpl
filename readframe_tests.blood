@@ -1,0 +1,61 @@
+namespace xrpl
+
+// Tests for readframe.blood: the network configs and the marker
+// pagination walker. Pure logic; no node is touched.
+
+test "the xrpl testnet config carries the network's own numbers" {
+    let c = xrpl_testnet_config()
+    assert c.name == "xrpl-testnet"
+    assert c.network_id == 1
+    assert c.reserve_base_drops == 1000000
+    assert c.reserve_increment_drops == 200000
+    assert c.base_fee_drops == 10
+}
+
+test "the xahau testnet config confesses its unread fields" {
+    let c = xahau_testnet_config()
+    assert c.network_id == 21338
+    assert c.reserve_base_drops == 0
+    assert c.base_fee_drops == 0
+}
+
+test "a one-page walk ends on the missing marker" {
+    let s0 = walk_begin()
+    let s1 = walk_step(s0, Option<str>.None, "", 4, 50)
+    assert s1.pages == 1
+    assert s1.items == 4
+    assert s1.done
+    assert !s1.stuck
+    assert s1.stop == "end"
+}
+
+test "a three-page walk accumulates and ends" {
+    let s0 = walk_begin()
+    let s1 = walk_step(s0, Option<str>.Some("m1"), "", 2, 50)
+    assert !s1.done && !s1.stuck
+    let s2 = walk_step(s1, Option<str>.Some("m2"), "m1", 2, 50)
+    assert !s2.done && !s2.stuck
+    let s3 = walk_step(s2, Option<str>.None, "m2", 1, 50)
+    assert s3.pages == 3
+    assert s3.items == 5
+    assert s3.done
+    assert s3.stop == "end"
+}
+
+test "a repeated marker stops the walk as stuck" {
+    let s0 = walk_begin()
+    let s1 = walk_step(s0, Option<str>.Some("m1"), "", 2, 50)
+    let s2 = walk_step(s1, Option<str>.Some("m1"), "m1", 2, 50)
+    assert s2.stuck
+    assert !s2.done
+    assert s2.stop == "marker_repeat"
+}
+
+test "the page cap stops the walk as stuck" {
+    let s0 = walk_begin()
+    let s1 = walk_step(s0, Option<str>.Some("m1"), "", 2, 2)
+    let s2 = walk_step(s1, Option<str>.Some("m2"), "m1", 2, 2)
+    assert s2.stuck
+    assert s2.stop == "page_cap"
+    assert s2.pages == 2
+}

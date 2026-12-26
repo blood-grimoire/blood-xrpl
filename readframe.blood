@@ -1,0 +1,137 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// The read frame (`namespace xrpl`): the pure-logic half of the
+/// court's ledger read machinery, built in Batch B.
+///
+/// Two things live here.
+///
+/// First, `NetworkConfig`: one struct holding a network's address
+/// version, network ID, reserve and fee defaults, and default
+/// node. The adoption addendum rules that these constants live in
+/// a config struct, never baked into a code path. Batch C autofill
+/// reads its defaults from here when its turn comes.
+///
+/// Second, the marker pagination walker: a pure state machine
+/// that decides, page by page, whether a marker walk continues,
+/// ends, or stops stuck. The walker moves no bytes and speaks to
+/// no node. A spell (Blood Holdings is the first) drives it with
+/// the markers its own reads return. The walker's laws: a page
+/// with no marker ends the walk; a marker equal to the previous
+/// page's marker stops the walk as stuck, because the node is
+/// handing back the same page forever; a page count at the cap
+/// stops the walk as stuck, because an unbounded walk is a bug,
+/// not a read.
+///
+/// The transport half of the frame — the effect a spell provides
+/// to carry a read to a node — is designed in DESIGN.md. It does
+/// not live in this package, because this package declares
+/// `caps: []` and the compiler holds that line.
+///
+/// Tests: `readframe_tests.blood`.
+namespace xrpl;
+
+/// One network's constants, in one place.
+///
+/// `network_id` is the value a transaction carries in its
+/// NetworkID field on networks that use one. The XRPL testnet
+/// reports network_id 1 in server_info. Xahau testnet uses 21338.
+///
+/// The Xahau reserve and fee fields stand at zero on purpose.
+/// Zero means: not yet read from the network. Batch D fills them
+/// from the Xahau node's own read-backs when the definitions
+/// delta lands. A zero in this struct is a confession, not a
+/// default.
+pub struct NetworkConfig {
+    pub name: str,
+    pub network_id: u64,
+    pub xaddress_version: u64,
+    pub reserve_base_drops: u64,
+    pub reserve_increment_drops: u64,
+    pub base_fee_drops: u64,
+    pub node: str,
+}
+
+/// The XRPL testnet configuration. Reserve and fee values are the
+/// network's own published parameters, as its server_info and fee
+/// read-backs report them.
+pub fn xrpl_testnet_config() -> NetworkConfig {
+    NetworkConfig {
+        name: "xrpl-testnet",
+        network_id: 1,
+        xaddress_version: 1179,
+        reserve_base_drops: 1000000,
+        reserve_increment_drops: 200000,
+        base_fee_drops: 10,
+        node: "http://s.altnet.rippletest.net:51234/",
+    }
+}
+
+/// The Xahau testnet configuration. The network ID stands
+/// confirmed by the map (Batch D). The reserve and fee fields
+/// stand at zero until Batch D reads them from the network.
+pub fn xahau_testnet_config() -> NetworkConfig {
+    NetworkConfig {
+        name: "xahau-testnet",
+        network_id: 21338,
+        xaddress_version: 1179,
+        reserve_base_drops: 0,
+        reserve_increment_drops: 0,
+        base_fee_drops: 0,
+        node: "",
+    }
+}
+
+/// The state of one marker walk.
+///
+/// `stop` names why the walk stopped: "end" (a page carried no
+/// marker), "marker_repeat" (the node returned the same marker
+/// twice), "page_cap" (the cap stopped the walk), or "" while the
+/// walk still runs.
+pub struct WalkState {
+    pub pages: u64,
+    pub items: u64,
+    pub done: bool,
+    pub stuck: bool,
+    pub stop: str,
+}
+
+/// A walk that has seen no page yet.
+pub fn walk_begin() -> WalkState {
+    WalkState { pages: 0, items: 0, done: false, stuck: false, stop: "" }
+}
+
+/// Records one page of a walk and returns the new state.
+///
+/// `marker` is the marker the page carried, or None when the page
+/// carried none. `prev_marker` is the marker the previous page
+/// carried, or the empty string before the first page.
+/// `page_items` counts the items the page held. `page_cap` is the
+/// walk's page limit.
+pub fn walk_step(state: WalkState, marker: Option<str>, prev_marker: str, page_items: u64, page_cap: u64) -> WalkState {
+    let pages: u64 = state.pages + 1
+    let items: u64 = state.items + page_items
+    match marker {
+        Option.None => WalkState {
+            pages: pages, items: items, done: true, stuck: false, stop: "end",
+        },
+        Option.Some(m) => {
+            if m.len() > 0 && m == prev_marker {
+                WalkState {
+                    pages: pages, items: items, done: false, stuck: true,
+                    stop: "marker_repeat",
+                }
+            } else if pages >= page_cap {
+                WalkState {
+                    pages: pages, items: items, done: false, stuck: true,
+                    stop: "page_cap",
+                }
+            } else {
+                WalkState {
+                    pages: pages, items: items, done: false, stuck: false,
+                    stop: "",
+                }
+            }
+        }
+    }
+}
