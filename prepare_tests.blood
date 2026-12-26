@@ -29,7 +29,7 @@ fn p_hex(bytes: Vec<u8>) -> str {
 fn must_bag(move o: Option<TxBag>) -> TxBag {
     match o {
         Option.Some(b) => b,
-        Option.None => TxBag { fields: [] },
+        Option.None => TxBag { profile: Profile.XRPL, fields: [] },
     }
 }
 
@@ -313,7 +313,7 @@ test "stage 1 refuses a duplicate field inserted directly into the vector" {
     let fields: Vec<Field> = []
     for f in b.fields { fields.push(f.clone()) }
     fields.push(dup)
-    let direct: TxBag = TxBag { fields: fields }
+    let direct: TxBag = TxBag { profile: Profile.XRPL, fields: fields }
     assert !bag_validate_wire(direct)
     assert !bag_validate_tx(direct)
     match bag_serialize(direct) {
@@ -336,7 +336,7 @@ test "stage 1 refuses an invalid account id length on the raw path and the direc
     // directly. The Account field carries 19 bytes.
     let tt: Field = Field { type_code: 1, field_code: 2, raw: p_bytes("0000"), children: [] }
     let acct: Field = Field { type_code: 8, field_code: 1, raw: p_rep(0x11u8, 19), children: [] }
-    let direct: TxBag = TxBag { fields: [tt, acct] }
+    let direct: TxBag = TxBag { profile: Profile.XRPL, fields: [tt, acct] }
     assert !bag_validate_wire(direct)
     match bag_serialize(direct) {
         Option.Some(_) => assert false
@@ -348,7 +348,7 @@ test "stage 1 refuses malformed composites that carry only a correct closing mar
     // An STObject value of junk bytes plus the object end
     // marker. The inner bytes parse as no field stream.
     let obj: Field = Field { type_code: 14, field_code: 16, raw: p_cat(p_bytes("1234"), p_bytes("e1")), children: [] }
-    let bag1: TxBag = TxBag { fields: [obj] }
+    let bag1: TxBag = TxBag { profile: Profile.XRPL, fields: [obj] }
     assert !bag_validate_wire(bag1)
     // An STArray value of junk bytes plus the array end
     // marker, carried as the Memos field of a full Payment.
@@ -356,7 +356,7 @@ test "stage 1 refuses malformed composites that carry only a correct closing mar
     let fields: Vec<Field> = []
     for f in b.fields { fields.push(f.clone()) }
     fields.push(Field { type_code: 15, field_code: 9, raw: p_cat(p_bytes("00"), p_bytes("f1")), children: [] })
-    let bag2: TxBag = TxBag { fields: fields }
+    let bag2: TxBag = TxBag { profile: Profile.XRPL, fields: fields }
     assert !bag_validate_wire(bag2)
     match bag_serialize(bag2) {
         Option.Some(_) => assert false
@@ -419,7 +419,7 @@ test "canonical serialization and strict decode agree" {
     match decode_blob(blob) {
         Option.Some(fields) => {
             assert reencode_fields(fields) == blob
-            let decoded: TxBag = TxBag { fields: fields }
+            let decoded: TxBag = TxBag { profile: Profile.XRPL, fields: fields }
             assert bag_validate_tx(decoded)
             assert must_bytes(bag_serialize(decoded)) == blob
         }
@@ -647,7 +647,7 @@ test "the classifier names the four signature states" {
             fields.push(f.clone())
         }
     }
-    let signed_bag: TxBag = TxBag { fields: fields }
+    let signed_bag: TxBag = TxBag { profile: Profile.XRPL, fields: fields }
     assert signature_state(signed_bag) == "single_signed"
     // A signature over an empty SigningPubKey is malformed.
     let bad: TxBag = must_bag(bag_blob(p_base(), "TxnSignature", p_rep(0xaau8, 64)))
@@ -686,4 +686,181 @@ test "combine merges fabricated signer blobs and permutations give identical byt
         }
         Option.None => assert false
     }
+}
+
+// ----------------------------------------------------------------
+// Batch D.2 tests. Profile-threaded prepare, profile and
+// network agreement, the Q2-derived stage-2 table, and the
+// SetHook stage-2 rules. Byte expectations come from the
+// cross-checks: the SetHook blob is xahau-py's encoding of the
+// same transaction (crosscheck/xahau_sethook.py), and the
+// DIDSet blob is the reference encoder's
+// (crosscheck/xahau_prepare.py).
+// ----------------------------------------------------------------
+
+priv fn x_field(name: str, raw: Vec<u8>) -> Field {
+    Field { type_code: field_type_of_xahau(name), field_code: field_code_of_xahau(name), raw: raw.clone(), children: [] }
+}
+
+priv fn x_hook(code: Vec<u8>, hash: Vec<u8>, api: u32, with_code: bool, with_hash: bool) -> Vec<Field> {
+    let fields: Vec<Field> = []
+    fields.push(x_field("HookApiVersion", p_bytes("0000")))
+    if api != 0 { fields[0] = x_field("HookApiVersion", p_bytes("0001")) }
+    fields.push(x_field("HookNamespace", p_rep(0xabu8, 32)))
+    if with_code { fields.push(x_field("CreateCode", code)) }
+    if with_hash { fields.push(x_field("HookHash", hash)) }
+    fields.push(x_field("HookOn", p_rep(0xffu8, 32)))
+    fields
+}
+
+priv fn x_sethook(code: Vec<u8>, hash: Vec<u8>, api: u32, with_code: bool, with_hash: bool) -> TxBag {
+    let b0: TxBag = must_bag(bag_new_p(Profile.Xahau, "SetHook"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_amount_drops(b1, "Fee", 10))
+    let b3: TxBag = must_bag(bag_u32(b2, "Sequence", 7))
+    let b4: TxBag = must_bag(bag_blob(b3, "SigningPubKey", []))
+    must_bag(bag_array(b4, "Hooks", "Hook", [x_hook(code, hash, api, with_code, with_hash)]))
+}
+
+test "profiles refuse each other's types by absence" {
+    match bag_new_p(Profile.Xahau, "VaultCreate") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_new_p(Profile.Xahau, "DelegateSet") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_new_p(Profile.XRPL, "SetHook") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_new_p(Profile.XRPL, "Invoke") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_new_p(Profile.Xahau, "SetHook") {
+        Option.Some(_) => assert true
+        Option.None => assert false
+    }
+}
+
+test "a shared type takes its wire code from the profile table" {
+    // DIDSet: XRPL code 49 (0x31), Xahau code 58 (0x3a);
+    // DIDDocument field code 26 on XRPL, 27 on Xahau.
+    let x0: TxBag = must_bag(bag_new_p(Profile.Xahau, "DIDSet"))
+    let x1: TxBag = must_bag(bag_account_addr(x0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let x2: TxBag = must_bag(bag_amount_drops(x1, "Fee", 10))
+    let x3: TxBag = must_bag(bag_u32(x2, "Sequence", 7))
+    let x4: TxBag = must_bag(bag_blob(x3, "SigningPubKey", []))
+    let x5: TxBag = must_bag(bag_blob(x4, "DIDDocument", p_bytes("abcd")))
+    match bag_serialize(x5) {
+        Option.Some(blob) => assert p_hex(blob) == "12003a240000000768400000000000000a7300701b02abcd8114a8683dc013f856accdd629e0730e9fbb707d0d1b"
+        Option.None => assert false
+    }
+    let r0: TxBag = must_bag(bag_new_p(Profile.XRPL, "DIDSet"))
+    match bag_get(r0, "TransactionType") {
+        Option.Some(raw) => assert raw == p_bytes("0031")
+        Option.None => assert false
+    }
+    match bag_get(x0, "TransactionType") {
+        Option.Some(raw) => assert raw == p_bytes("003a")
+        Option.None => assert false
+    }
+}
+
+test "a xahau sethook bag serializes to the xahau-py blob" {
+    let bag: TxBag = x_sethook(p_bytes("0061736d0100000000"), p_rep(0x11u8, 32), 0, true, false)
+    match bag_serialize(bag) {
+        Option.Some(blob) => assert p_hex(blob) == "120016240000000768400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1bfbee101400005014ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff5020abababababababababababababababababababababababababababababababab7b090061736d0100000000e1f1"
+        Option.None => assert false
+    }
+    assert bag_label(bag) == "SetHook [profile Xahau]"
+}
+
+test "sethook stage 2 refuses the invalid combinations" {
+    // Both CreateCode and HookHash.
+    let both: TxBag = x_sethook(p_bytes("0061736d0100000000"), p_rep(0x11u8, 32), 0, true, true)
+    assert !bag_validate_tx(both)
+    // Neither.
+    let neither: TxBag = x_sethook([], p_rep(0x11u8, 32), 0, false, false)
+    assert !bag_validate_tx(neither)
+    // HookHash at 31 bytes.
+    let short_hash: TxBag = x_sethook([], p_rep(0x11u8, 31), 0, false, true)
+    assert !bag_validate_tx(short_hash)
+    // HookApiVersion at the unknown value 1.
+    let bad_api: TxBag = x_sethook(p_bytes("0061736d0100000000"), p_rep(0x11u8, 32), 1, true, false)
+    assert !bag_validate_tx(bad_api)
+    // The install form (HookHash alone, 32 bytes) passes.
+    let install: TxBag = x_sethook([], p_rep(0x11u8, 32), 0, false, true)
+    assert bag_validate_tx(install)
+}
+
+test "autofill refuses a profile and config that disagree" {
+    let b0: TxBag = must_bag(bag_new_p(Profile.Xahau, "Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_account_addr(b1, "Destination", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"))
+    let b3: TxBag = must_bag(bag_amount_drops(b2, "Amount", 500))
+    let inputs: FillInputs = FillInputs {
+        sequence: 100, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 5000, signers_count: 0,
+    }
+    // Xahau profile, XRPL testnet config (network 1): refuse.
+    match autofill(b3, xrpl_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // The agreeing pair fills, and the config's wire identity
+    // enters as NetworkID 21338.
+    match autofill(b3, xahau_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(filled) => {
+            assert must_bytes(bag_get(filled, "NetworkID")) == p_bytes("0000535a")
+        }
+        Option.None => assert false
+    }
+    // A bag carrying the mainnet identity 21337 against the
+    // testnet config refuses, and is never overwritten.
+    let b4: TxBag = must_bag(bag_u32(b3, "NetworkID", 21337))
+    match autofill(b4, xahau_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // The profile identity sets themselves.
+    assert profile_admits_network(Profile.Xahau, 21337)
+    assert profile_admits_network(Profile.Xahau, 21338)
+    assert !profile_admits_network(Profile.Xahau, 1)
+    assert profile_admits_network(Profile.XRPL, 1)
+    assert !profile_admits_network(Profile.XRPL, 21338)
+}
+
+test "xahau signing fields come from the xahau profile flags" {
+    assert field_is_signing_p(Profile.Xahau, field_type_of_xahau("Hooks"), field_code_of_xahau("Hooks"))
+    assert field_is_signing_p(Profile.Xahau, field_type_of_xahau("CreateCode"), field_code_of_xahau("CreateCode"))
+    assert !field_is_signing_p(Profile.Xahau, field_type_of_xahau("TxnSignature"), field_code_of_xahau("TxnSignature"))
+    assert !field_is_signing_p(Profile.Xahau, field_type_of_xahau("Signers"), field_code_of_xahau("Signers"))
+    let bag: TxBag = x_sethook(p_bytes("0061736d0100000000"), p_rep(0x11u8, 32), 0, true, false)
+    let signing: Vec<Field> = bag_signing_fields(bag)
+    assert signing.len() == bag.fields.len()
+    match bag_signing_payload(bag) {
+        Option.Some(payload) => {
+            assert payload[0] == 0x53u8 && payload[1] == 0x54u8 && payload[2] == 0x58u8 && payload[3] == 0x00u8
+        }
+        Option.None => assert false
+    }
+}
+
+test "the q2 derivation covers sethook and names its required fields" {
+    assert xahau_format_covers("SetHook")
+    assert xahau_format_covers("Payment")
+    assert !xahau_format_covers("CronSet")
+    assert !xahau_format_covers("SetRemarks")
+    assert xahau_required_fields("Payment") == "Account;Amount;Destination"
+    // A Xahau Payment that lacks Amount refuses at stage 2
+    // under the derived table, though every field present is
+    // wire-valid and the type stands in the profile.
+    let b0: TxBag = must_bag(bag_new_p(Profile.Xahau, "Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_account_addr(b1, "Destination", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"))
+    assert bag_validate_wire(b2)
+    assert !bag_validate_tx(b2)
 }

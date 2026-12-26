@@ -1,0 +1,1531 @@
+{
+ "covered": {
+  "AMMBid": {
+   "model_module": "amm_bid",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Asset",
+    "Asset2",
+    "AuthAccounts",
+    "BidMax",
+    "BidMin",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Asset",
+    "Asset2"
+   ]
+  },
+  "AMMCreate": {
+   "model_module": "amm_create",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Amount2",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TradingFee",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Amount2",
+    "TradingFee"
+   ]
+  },
+  "AMMDelete": {
+   "model_module": "amm_delete",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Asset",
+    "Asset2",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Asset",
+    "Asset2"
+   ]
+  },
+  "AMMDeposit": {
+   "model_module": "amm_deposit",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Amount2",
+    "Asset",
+    "Asset2",
+    "EPrice",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LPTokenOut",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Asset",
+    "Asset2"
+   ]
+  },
+  "AMMVote": {
+   "model_module": "amm_vote",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Asset",
+    "Asset2",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TradingFee",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Asset",
+    "Asset2",
+    "TradingFee"
+   ]
+  },
+  "AMMWithdraw": {
+   "model_module": "amm_withdraw",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Amount2",
+    "Asset",
+    "Asset2",
+    "EPrice",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LPTokenIn",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Asset",
+    "Asset2"
+   ]
+  },
+  "AccountDelete": {
+   "model_module": "account_delete",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Destination",
+    "DestinationTag",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Destination"
+   ]
+  },
+  "AccountSet": {
+   "model_module": "account_set",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "ClearFlag",
+    "Domain",
+    "EmailHash",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "MessageKey",
+    "NFTokenMinter",
+    "NetworkID",
+    "Sequence",
+    "SetFlag",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TickSize",
+    "TicketSequence",
+    "TransferRate",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "CheckCancel": {
+   "model_module": "check_cancel",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "CheckID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "CheckID"
+   ]
+  },
+  "CheckCash": {
+   "model_module": "check_cash",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "CheckID",
+    "DeliverMin",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "CheckID"
+   ]
+  },
+  "CheckCreate": {
+   "model_module": "check_create",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Destination",
+    "DestinationTag",
+    "Expiration",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "InvoiceID",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "SendMax",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Destination",
+    "SendMax"
+   ]
+  },
+  "ClaimReward": {
+   "model_module": "claim_reward",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "Issuer",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "Clawback": {
+   "model_module": "clawback",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount"
+   ]
+  },
+  "DIDDelete": {
+   "model_module": "did_delete",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "DIDSet": {
+   "model_module": "did_set",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "DIDDocument",
+    "Data",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URI"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "DepositPreauth": {
+   "model_module": "deposit_preauth",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Authorize",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "Unauthorize"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "EnableAmendment": {
+   "model_module": "pseudo_transactions",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amendment",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "LedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Amendment",
+    "LedgerSequence"
+   ]
+  },
+  "EscrowCancel": {
+   "model_module": "escrow_cancel",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "EscrowID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OfferSequence",
+    "Owner",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Owner"
+   ]
+  },
+  "EscrowCreate": {
+   "model_module": "escrow_create",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "CancelAfter",
+    "Condition",
+    "Destination",
+    "DestinationTag",
+    "Fee",
+    "FinishAfter",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Destination"
+   ]
+  },
+  "EscrowFinish": {
+   "model_module": "escrow_finish",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Condition",
+    "EscrowID",
+    "Fee",
+    "Flags",
+    "Fulfillment",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OfferSequence",
+    "Owner",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Owner"
+   ]
+  },
+  "Import": {
+   "model_module": "import_",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Blob",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "Issuer",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "Invoke": {
+   "model_module": "invoke",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Blob",
+    "Destination",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "NFTokenAcceptOffer": {
+   "model_module": "nftoken_accept_offer",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NFTokenBrokerFee",
+    "NFTokenBuyOffer",
+    "NFTokenSellOffer",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "NFTokenBurn": {
+   "model_module": "nftoken_burn",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NFTokenID",
+    "NetworkID",
+    "Owner",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "NFTokenID"
+   ]
+  },
+  "NFTokenCancelOffer": {
+   "model_module": "nftoken_cancel_offer",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NFTokenOffers",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "NFTokenOffers"
+   ]
+  },
+  "NFTokenCreateOffer": {
+   "model_module": "nftoken_create_offer",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Destination",
+    "Expiration",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NFTokenID",
+    "NetworkID",
+    "Owner",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "NFTokenID"
+   ]
+  },
+  "NFTokenMint": {
+   "model_module": "nftoken_mint",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "Issuer",
+    "LastLedgerSequence",
+    "Memos",
+    "NFTokenTaxon",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TransferFee",
+    "TxnSignature",
+    "URI"
+   ],
+   "required": [
+    "Account",
+    "NFTokenTaxon"
+   ]
+  },
+  "OfferCancel": {
+   "model_module": "offer_cancel",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OfferID",
+    "OfferSequence",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "OfferCreate": {
+   "model_module": "offer_create",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Expiration",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OfferID",
+    "OfferSequence",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TakerGets",
+    "TakerPays",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "TakerGets",
+    "TakerPays"
+   ]
+  },
+  "OracleDelete": {
+   "model_module": "oracle_delete",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OracleDocumentID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "OracleDocumentID"
+   ]
+  },
+  "OracleSet": {
+   "model_module": "oracle_set",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "AssetClass",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "LastUpdateTime",
+    "Memos",
+    "NetworkID",
+    "OracleDocumentID",
+    "PriceDataSeries",
+    "Provider",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URI"
+   ],
+   "required": [
+    "Account",
+    "LastUpdateTime",
+    "OracleDocumentID",
+    "PriceDataSeries"
+   ]
+  },
+  "Payment": {
+   "model_module": "payment",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "DeliverMin",
+    "Destination",
+    "DestinationTag",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "InvoiceID",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Paths",
+    "SendMax",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Destination"
+   ]
+  },
+  "PaymentChannelClaim": {
+   "model_module": "payment_channel_claim",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Balance",
+    "Channel",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "PublicKey",
+    "Sequence",
+    "Signature",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Channel"
+   ]
+  },
+  "PaymentChannelCreate": {
+   "model_module": "payment_channel_create",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "CancelAfter",
+    "Destination",
+    "DestinationTag",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "PublicKey",
+    "Sequence",
+    "SettleDelay",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Destination",
+    "PublicKey",
+    "SettleDelay"
+   ]
+  },
+  "PaymentChannelFund": {
+   "model_module": "payment_channel_fund",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Channel",
+    "Expiration",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Channel"
+   ]
+  },
+  "Remit": {
+   "model_module": "remit",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amounts",
+    "Blob",
+    "Destination",
+    "DestinationTag",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "Inform",
+    "InvoiceID",
+    "LastLedgerSequence",
+    "Memos",
+    "MintURIToken",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URITokenIDs"
+   ],
+   "required": [
+    "Account",
+    "Destination"
+   ]
+  },
+  "SetFee": {
+   "model_module": "pseudo_transactions",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "BaseFee",
+    "BaseFeeDrops",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "ReferenceFeeUnits",
+    "ReserveBase",
+    "ReserveBaseDrops",
+    "ReserveIncrement",
+    "ReserveIncrementDrops",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": []
+  },
+  "SetHook": {
+   "model_module": "set_hook",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "Hooks",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "SetRegularKey": {
+   "model_module": "set_regular_key",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "RegularKey",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account"
+   ]
+  },
+  "SignerListSet": {
+   "model_module": "signer_list_set",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "SignerEntries",
+    "SignerQuorum",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "SignerQuorum"
+   ]
+  },
+  "TicketCreate": {
+   "model_module": "ticket_create",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketCount",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "TicketCount"
+   ]
+  },
+  "TrustSet": {
+   "model_module": "trust_set",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "LimitAmount",
+    "Memos",
+    "NetworkID",
+    "QualityIn",
+    "QualityOut",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature"
+   ],
+   "required": [
+    "Account",
+    "LimitAmount"
+   ]
+  },
+  "URITokenBurn": {
+   "model_module": "uritoken_burn",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URITokenID"
+   ],
+   "required": [
+    "Account",
+    "URITokenID"
+   ]
+  },
+  "URITokenBuy": {
+   "model_module": "uritoken_buy",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URITokenID"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "URITokenID"
+   ]
+  },
+  "URITokenCancelSellOffer": {
+   "model_module": "uritoken_cancel_sell_offer",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URITokenID"
+   ],
+   "required": [
+    "Account",
+    "URITokenID"
+   ]
+  },
+  "URITokenCreateSellOffer": {
+   "model_module": "uritoken_create_sell_offer",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Destination",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URITokenID"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "URITokenID"
+   ]
+  },
+  "URITokenMint": {
+   "model_module": "uritoken_mint",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Destination",
+    "Digest",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "URI"
+   ],
+   "required": [
+    "Account",
+    "URI"
+   ]
+  },
+  "XChainAccountCreateCommit": {
+   "model_module": "xchain_account_create_commit",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Destination",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "SignatureReward",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "XChainBridge"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Destination",
+    "SignatureReward",
+    "XChainBridge"
+   ]
+  },
+  "XChainAddAccountCreateAttestation": {
+   "model_module": "xchain_add_account_create_attestation",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "AttestationRewardAccount",
+    "AttestationSignerAccount",
+    "Destination",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OtherChainSource",
+    "PublicKey",
+    "Sequence",
+    "Signature",
+    "SignatureReward",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "WasLockingChainSend",
+    "XChainAccountCreateCount",
+    "XChainBridge"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "AttestationRewardAccount",
+    "AttestationSignerAccount",
+    "Destination",
+    "OtherChainSource",
+    "PublicKey",
+    "Signature",
+    "SignatureReward",
+    "WasLockingChainSend",
+    "XChainAccountCreateCount",
+    "XChainBridge"
+   ]
+  },
+  "XChainAddClaimAttestation": {
+   "model_module": "xchain_add_claim_attestation",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "AttestationRewardAccount",
+    "AttestationSignerAccount",
+    "Destination",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OtherChainSource",
+    "PublicKey",
+    "Sequence",
+    "Signature",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "WasLockingChainSend",
+    "XChainBridge",
+    "XChainClaimID"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "AttestationRewardAccount",
+    "AttestationSignerAccount",
+    "OtherChainSource",
+    "PublicKey",
+    "Signature",
+    "WasLockingChainSend",
+    "XChainBridge",
+    "XChainClaimID"
+   ]
+  },
+  "XChainClaim": {
+   "model_module": "xchain_claim",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Destination",
+    "DestinationTag",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "XChainBridge",
+    "XChainClaimID"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "Destination",
+    "XChainBridge",
+    "XChainClaimID"
+   ]
+  },
+  "XChainCommit": {
+   "model_module": "xchain_commit",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Amount",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OtherChainDestination",
+    "Sequence",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "XChainBridge",
+    "XChainClaimID"
+   ],
+   "required": [
+    "Account",
+    "Amount",
+    "XChainBridge",
+    "XChainClaimID"
+   ]
+  },
+  "XChainCreateBridge": {
+   "model_module": "xchain_create_bridge",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "MinAccountCreateAmount",
+    "NetworkID",
+    "Sequence",
+    "SignatureReward",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "XChainBridge"
+   ],
+   "required": [
+    "Account",
+    "SignatureReward",
+    "XChainBridge"
+   ]
+  },
+  "XChainCreateClaimID": {
+   "model_module": "xchain_create_claim_id",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "NetworkID",
+    "OtherChainSource",
+    "Sequence",
+    "SignatureReward",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "XChainBridge"
+   ],
+   "required": [
+    "Account",
+    "OtherChainSource",
+    "SignatureReward",
+    "XChainBridge"
+   ]
+  },
+  "XChainModifyBridge": {
+   "model_module": "xchain_modify_bridge",
+   "permitted": [
+    "Account",
+    "AccountTxnID",
+    "Fee",
+    "Flags",
+    "HookParameters",
+    "LastLedgerSequence",
+    "Memos",
+    "MinAccountCreateAmount",
+    "NetworkID",
+    "Sequence",
+    "SignatureReward",
+    "Signers",
+    "SigningPubKey",
+    "SourceTag",
+    "TicketSequence",
+    "TxnSignature",
+    "XChainBridge"
+   ],
+   "required": [
+    "Account",
+    "XChainBridge"
+   ]
+  }
+ },
+ "covered_count": 55,
+ "not_covered": [
+  "AMMClawback",
+  "CredentialAccept",
+  "CredentialCreate",
+  "CredentialDelete",
+  "Cron",
+  "CronSet",
+  "EmitFailure",
+  "Entropy",
+  "GenesisMint",
+  "Invalid",
+  "LedgerStateFix",
+  "MPTokenAuthorize",
+  "MPTokenIssuanceCreate",
+  "MPTokenIssuanceDestroy",
+  "MPTokenIssuanceSet",
+  "NFTokenModify",
+  "PermissionedDomainDelete",
+  "PermissionedDomainSet",
+  "SetManifest",
+  "SetRemarks",
+  "UNLModify",
+  "UNLReport"
+ ],
+ "oracle_only": true,
+ "source": "xahau-py 3.0.0 transaction models (PyPI, 2024-10-09)",
+ "xahau_definitions_tx_types": 77
+}

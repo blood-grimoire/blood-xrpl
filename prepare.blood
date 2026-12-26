@@ -86,31 +86,156 @@
 ///
 /// Tests: `prepare_tests.blood`, plus `crosscheck/prepare.py`
 /// and the live run in `crosscheck/multisign_live.py`.
+///
+/// Batch D.2: prepare speaks both protocol profiles. The bag
+/// carries its `Profile` from construction onward: the profile
+/// is an explicit immutable value in the bag, never a mutable
+/// global, and every lookup in this file (field name, field
+/// code, field type, wire class, transaction type code, signing
+/// classification) dispatches on the bag's profile into that
+/// profile's generated tables. A type the profile does not
+/// carry refuses by absence: the 24 XRPL-only types refuse
+/// under Xahau, and the 18 Xahau-only types refuse under XRPL
+/// (codes 22, 93, and 99 stand unassigned there). Shared types
+/// take their wire code from the profile's table, never from a
+/// literal: 23 shared types carry a different code on Xahau.
+///
+/// Profile and network agreement (the SUB-05 mechanical check):
+/// each profile declares the network IDs it admits (XRPL: 0, 1,
+/// 2; Xahau: 21337, 21338). `autofill` refuses a NetworkConfig
+/// whose network_id stands outside the bag profile's set, and
+/// refuses a bag NetworkID that conflicts with the supplied
+/// network identity; it never overwrites a NetworkID. A label
+/// that names a transaction also names its profile
+/// (`bag_label`).
+///
+/// Enablement honesty: preparation under the Xahau profile is
+/// a serialization claim only. A defined type is not thereby
+/// an enabled type; enablement is an amendment fact the
+/// network reports, recorded per family in the README from the
+/// testnet node's own `feature` answer. Prepared does not mean
+/// network-accepted.
 namespace xrpl;
 
 /// A transaction under construction: a list of fields in
-/// insertion order. Serialization imposes the canonical order.
+/// insertion order, and the protocol profile that interprets
+/// them. Serialization imposes the canonical order. The
+/// profile travels with the bag from preparation onward.
 pub struct TxBag {
+    pub profile: Profile,
     pub fields: Vec<Field>
 }
 
-/// Opens a bag for a transaction type name the definitions
-/// carry. The TransactionType field enters first. A name the
-/// definitions do not carry refuses.
+/// The short name of a profile, for labels and verdicts.
+pub fn profile_name(profile: Profile) -> str {
+    match profile {
+        Profile.XRPL => "XRPL",
+        Profile.Xahau => "Xahau",
+    }
+}
+
+/// True when `network_id` stands in the profile's declared
+/// network identity set. XRPL admits 0 (mainnet), 1 (testnet),
+/// and 2 (devnet). Xahau admits 21337 (mainnet) and 21338
+/// (testnet).
+pub fn profile_admits_network(profile: Profile, network_id: u64) -> bool {
+    match profile {
+        Profile.XRPL => network_id == 0 || network_id == 1 || network_id == 2,
+        Profile.Xahau => network_id == 21337 || network_id == 21338,
+    }
+}
+
+/// A label that names the bag's transaction and its profile:
+/// a verdict that names a transaction also names the profile
+/// that judged it.
+pub fn bag_label(bag: TxBag) -> str {
+    match bag_get(bag, "TransactionType") {
+        Option.Some(raw) => {
+            if raw.len() != 2 { return "unknown [profile ${profile_name(bag.profile)}]" }
+            let code: u32 = raw[0].to_u32() * 256 + raw[1].to_u32()
+            "${bp_tx_name(bag.profile, code)} [profile ${profile_name(bag.profile)}]"
+        }
+        Option.None => "unknown [profile ${profile_name(bag.profile)}]",
+    }
+}
+
+// Profile dispatch for the generated tables. Every wire
+// question in this file goes through one of these, so no field
+// code or type code stands as a profile-blind literal.
+priv fn bp_field_type(profile: Profile, name: str) -> u32 {
+    match profile {
+        Profile.XRPL => field_type_of(name),
+        Profile.Xahau => field_type_of_xahau(name),
+    }
+}
+
+priv fn bp_field_code(profile: Profile, name: str) -> u32 {
+    match profile {
+        Profile.XRPL => field_code_of(name),
+        Profile.Xahau => field_code_of_xahau(name),
+    }
+}
+
+priv fn bp_field_name(profile: Profile, type_code: u32, field_code: u32) -> str {
+    match profile {
+        Profile.XRPL => field_name(type_code, field_code),
+        Profile.Xahau => field_name_xahau(type_code, field_code),
+    }
+}
+
+priv fn bp_tx_code(profile: Profile, name: str) -> u32 {
+    match profile {
+        Profile.XRPL => tx_type_code_of(name),
+        Profile.Xahau => tx_type_code_of_xahau(name),
+    }
+}
+
+priv fn bp_tx_name(profile: Profile, code: u32) -> str {
+    match profile {
+        Profile.XRPL => tx_type_name(code),
+        Profile.Xahau => tx_type_name_xahau(code),
+    }
+}
+
+priv fn bp_wire_class(profile: Profile, code: u32) -> u32 {
+    match profile {
+        Profile.XRPL => type_wire_class(code),
+        Profile.Xahau => type_wire_class_xahau(code),
+    }
+}
+
+priv fn bp_fixed_len(profile: Profile, code: u32) -> u64 {
+    match profile {
+        Profile.XRPL => type_fixed_len(code),
+        Profile.Xahau => type_fixed_len_xahau(code),
+    }
+}
+
+/// Opens a bag for a transaction type name under the XRPL
+/// profile. The TransactionType field enters first. A name
+/// the profile does not carry refuses.
 pub fn bag_new(tx_name: str) -> Option<TxBag> {
-    let code: u32 = tx_type_code_of(tx_name)
-    if tx_type_name(code) != tx_name { return Option<TxBag>.None }
+    bag_new_p(Profile.XRPL, tx_name)
+}
+
+/// Opens a bag for a transaction type name under a named
+/// profile. The type's wire code comes from the profile's
+/// generated table. A name the profile does not carry refuses
+/// by absence from that profile.
+pub fn bag_new_p(profile: Profile, tx_name: str) -> Option<TxBag> {
+    let code: u32 = bp_tx_code(profile, tx_name)
+    if bp_tx_name(profile, code) != tx_name { return Option<TxBag>.None }
     let raw: Vec<u8> = []
     raw.push(((code / 256) % 256).to_u8())
     raw.push((code % 256).to_u8())
     let f: Field = Field { type_code: 1, field_code: 2, raw: raw, children: [] }
-    Option<TxBag>.Some(TxBag { fields: [f] })
+    Option<TxBag>.Some(TxBag { profile: profile, fields: [f] })
 }
 
 /// True when the bag already holds the named field.
 pub fn bag_has(bag: TxBag, name: str) -> bool {
-    let t: u32 = field_type_of(name)
-    let c: u32 = field_code_of(name)
+    let t: u32 = bp_field_type(bag.profile, name)
+    let c: u32 = bp_field_code(bag.profile, name)
     if t == 0 { return false }
     for f in bag.fields {
         if f.type_code == t && f.field_code == c { return true }
@@ -120,8 +245,8 @@ pub fn bag_has(bag: TxBag, name: str) -> bool {
 
 /// The raw value bytes of the named field, when present.
 pub fn bag_get(bag: TxBag, name: str) -> Option<Vec<u8>> {
-    let t: u32 = field_type_of(name)
-    let c: u32 = field_code_of(name)
+    let t: u32 = bp_field_type(bag.profile, name)
+    let c: u32 = bp_field_code(bag.profile, name)
     if t == 0 { return Option<Vec<u8>>.None }
     for f in bag.fields {
         if f.type_code == t && f.field_code == c {
@@ -143,13 +268,15 @@ pub fn bag_get(bag: TxBag, name: str) -> Option<Vec<u8>> {
 /// binds this raw path as it binds the typed account adder.
 /// A duplicate field refuses. An unknown name refuses.
 pub fn bag_add(bag: TxBag, name: str, raw: Vec<u8>) -> Option<TxBag> {
-    let t: u32 = field_type_of(name)
-    let c: u32 = field_code_of(name)
+    let t: u32 = bp_field_type(bag.profile, name)
+    let c: u32 = bp_field_code(bag.profile, name)
     if t == 0 { return Option<TxBag>.None }
     if bag_has(bag, name) { return Option<TxBag>.None }
-    let class: u32 = type_wire_class(t)
+    let class0: u32 = bp_wire_class(bag.profile, t)
+    // XChainBridge carries an object value, as in decode.blood.
+    let class: u32 = if class0 == 8 && t == 25 { 4 } else { class0 }
     if class == 1 {
-        if raw.len() != type_fixed_len(t) { return Option<TxBag>.None }
+        if raw.len() != bp_fixed_len(bag.profile, t) { return Option<TxBag>.None }
     } else if class == 2 {
         if raw.len() > 918744 { return Option<TxBag>.None }
         if t == 8 && raw.len() != 20 { return Option<TxBag>.None }
@@ -170,20 +297,20 @@ pub fn bag_add(bag: TxBag, name: str, raw: Vec<u8>) -> Option<TxBag> {
     let out: Vec<Field> = []
     for x in bag.fields { out.push(x.clone()) }
     out.push(f)
-    Option<TxBag>.Some(TxBag { fields: out })
+    Option<TxBag>.Some(TxBag { profile: bag.profile, fields: out })
 }
 
 /// Removes the named field when present. The bag without the
 /// field returns either way.
 pub fn bag_drop(bag: TxBag, name: str) -> TxBag {
-    let t: u32 = field_type_of(name)
-    let c: u32 = field_code_of(name)
+    let t: u32 = bp_field_type(bag.profile, name)
+    let c: u32 = bp_field_code(bag.profile, name)
     let out: Vec<Field> = []
     for f in bag.fields {
         if f.type_code == t && f.field_code == c { continue }
         out.push(f.clone())
     }
-    TxBag { fields: out }
+    TxBag { profile: bag.profile, fields: out }
 }
 
 /// The first `n` bytes of a value. The caller passes an `n`
@@ -202,7 +329,7 @@ priv fn first_bytes(bytes: Vec<u8>, n: u64) -> Vec<u8> {
 /// stand in `bag_validate_wire`. A nested scope validates by
 /// the same rules. A duplicate inside one scope refuses the
 /// whole bag.
-priv fn validate_field_list(fields: Vec<Field>) -> bool {
+priv fn validate_field_list(profile: Profile, fields: Vec<Field>) -> bool {
     let i: u64 = 0
     for f in fields {
         let j: u64 = 0
@@ -212,7 +339,7 @@ priv fn validate_field_list(fields: Vec<Field>) -> bool {
             }
             j = j + 1
         }
-        if !validate_field(f) { return false }
+        if !validate_field(profile, f) { return false }
         i = i + 1
     }
     true
@@ -222,12 +349,14 @@ priv fn validate_field_list(fields: Vec<Field>) -> bool {
 /// from the generated definitions. The value must fit the
 /// wire class of its type. A composite value must parse as a
 /// strict field stream. A closing marker alone does not pass.
-priv fn validate_field(f: Field) -> bool {
-    let name: str = field_name(f.type_code, f.field_code)
+priv fn validate_field(profile: Profile, f: Field) -> bool {
+    let name: str = bp_field_name(profile, f.type_code, f.field_code)
     if name.len() == 0 { return false }
-    let class: u32 = type_wire_class(f.type_code)
+    let class0: u32 = bp_wire_class(profile, f.type_code)
+    // XChainBridge carries an object value, as in decode.blood.
+    let class: u32 = if class0 == 8 && f.type_code == 25 { 4 } else { class0 }
     if class == 1 {
-        if f.raw.len() != type_fixed_len(f.type_code) { return false }
+        if f.raw.len() != bp_fixed_len(profile, f.type_code) { return false }
     } else if class == 2 {
         if f.raw.len() > 918744 { return false }
         if f.type_code == 8 && f.raw.len() != 20 { return false }
@@ -240,22 +369,22 @@ priv fn validate_field(f: Field) -> bool {
     } else if class == 4 {
         if f.raw.len() == 0 || f.raw[f.raw.len() - 1] != 0xe1u8 { return false }
         let inner: Vec<u8> = first_bytes(f.raw, f.raw.len() - 1)
-        match decode_blob(inner) {
+        match decode_blob_p(profile, inner) {
             Option.Some(children) => {
-                if reencode_fields(children) != inner { return false }
-                if !validate_field_list(children) { return false }
+                if reencode_fields_p(profile, children) != inner { return false }
+                if !validate_field_list(profile, children) { return false }
             }
             Option.None => { return false }
         }
     } else if class == 5 {
         if f.raw.len() == 0 || f.raw[f.raw.len() - 1] != 0xf1u8 { return false }
         let inner: Vec<u8> = first_bytes(f.raw, f.raw.len() - 1)
-        match decode_blob(inner) {
+        match decode_blob_p(profile, inner) {
             Option.Some(elements) => {
-                if reencode_fields(elements) != inner { return false }
+                if reencode_fields_p(profile, elements) != inner { return false }
                 for el in elements {
                     if el.type_code != 14 { return false }
-                    if !validate_field(el) { return false }
+                    if !validate_field(profile, el) { return false }
                 }
             }
             Option.None => { return false }
@@ -274,7 +403,7 @@ priv fn validate_field(f: Field) -> bool {
     if f.type_code == 1 && f.field_code == 2 {
         if f.raw.len() != 2 { return false }
         let code: u32 = f.raw[0].to_u32() * 256 + f.raw[1].to_u32()
-        if tx_type_name(code).len() == 0 { return false }
+        if bp_tx_name(profile, code).len() == 0 { return false }
     }
     true
 }
@@ -286,7 +415,7 @@ priv fn validate_field(f: Field) -> bool {
 /// value parses as a strict field stream under its closing
 /// marker. This stage knows nothing about transaction types.
 pub fn bag_validate_wire(bag: TxBag) -> bool {
-    validate_field_list(bag.fields)
+    validate_field_list(bag.profile, bag.fields)
 }
 
 /// The fields every transaction type in the working set may
@@ -300,13 +429,42 @@ priv fn field_common(name: str) -> bool {
     name == "NetworkID" || name == "TicketSequence"
 }
 
+/// True when `name` stands in the semicolon-joined list.
+priv fn in_list(list: str, name: str) -> bool {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= list.len() {
+        if i == list.len() || list.byte(i) == 59u8 {
+            if list[start..i] == name { return true }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    false
+}
+
 /// Stage 2 permitted fields for one transaction type. The
 /// working set stands named. A type outside the working set
 /// answers true for every field. The chapter states that
 /// scope. Stage 2 makes no permitted-field claim for a type
 /// outside the working set.
-priv fn field_permitted(tx_name: str, name: str) -> bool {
+///
+/// Under the Xahau profile, a type the Q2 derivation covers
+/// (formats_xahau.blood, from the xahau-py 3.0.0 models)
+/// answers from that table. A Xahau type the derivation does
+/// not cover answers true for every field, with the Q2
+/// limitation named in the README: stage 1 plus profile type
+/// and field existence only.
+priv fn field_permitted(profile: Profile, tx_name: str, name: str) -> bool {
     if field_common(name) { return true }
+    match profile {
+        Profile.Xahau => {
+            if xahau_format_covers(tx_name) {
+                return in_list(xahau_permitted_fields(tx_name), name)
+            }
+        }
+        Profile.XRPL => {}
+    }
     if tx_name == "Payment" {
         return name == "Destination" || name == "Amount" ||
             name == "SendMax" || name == "DeliverMin" ||
@@ -358,6 +516,28 @@ priv fn field_permitted(tx_name: str, name: str) -> bool {
 /// checks those before this function runs. This function
 /// names the extra required fields of the working set.
 priv fn required_present(bag: TxBag, tx_name: str) -> bool {
+    match bag.profile {
+        Profile.Xahau => {
+            if xahau_format_covers(tx_name) {
+                // Every required field the Q2 derivation names
+                // must stand present. The list names Account;
+                // the caller already checked it.
+                let req: str = xahau_required_fields(tx_name)
+                let start: u64 = 0
+                let i: u64 = 0
+                while i <= req.len() {
+                    if i == req.len() || req.byte(i) == 59u8 {
+                        let name: str = req[start..i]
+                        if name.len() > 0 && !bag_has(bag, name) { return false }
+                        start = i + 1
+                    }
+                    i = i + 1
+                }
+                return true
+            }
+        }
+        Profile.XRPL => {}
+    }
     if tx_name == "Payment" {
         return bag_has(bag, "Destination") && bag_has(bag, "Amount")
     }
@@ -406,6 +586,58 @@ priv fn required_present(bag: TxBag, tx_name: str) -> bool {
 /// stand present. The type-specific constraints in this
 /// function must hold. The signature state must stand
 /// consistent with the signature fields the bag carries.
+/// The SetHook stage-2 rules (Xahau profile only), from the
+/// SetHook evidence package design (recon section 5) and the
+/// Xahau documentation the package names. Every Hook object in
+/// the Hooks array must name exactly one operation source:
+/// CreateCode alone (create, or delete when empty) or HookHash
+/// alone (install). Both present refuses. Neither present
+/// refuses. A HookHash must stand at 32 bytes. A CreateCode
+/// must stand at or under the documented size boundary of
+/// 65,535 bytes (maxHookWasmSize, 0xFFFF; docs.xahau.tools,
+/// CreateCode field page, read 2026-12-26). A HookApiVersion
+/// present must carry the one known value, 0. The Hooks array
+/// must stand at or under the documented chain length of 10.
+/// These rules judge serialization shape only. They establish
+/// nothing about Hook safety.
+priv fn sethook_rules_ok(bag: TxBag) -> bool {
+    let hooks_raw: Vec<u8> = match bag_get(bag, "Hooks") {
+        Option.Some(raw) => raw,
+        Option.None => { return false }
+    }
+    if hooks_raw.len() == 0 || hooks_raw[hooks_raw.len() - 1] != 0xf1u8 { return false }
+    let inner: Vec<u8> = first_bytes(hooks_raw, hooks_raw.len() - 1)
+    let elements: Vec<Field> = match decode_blob_p(Profile.Xahau, inner) {
+        Option.Some(elements) => elements,
+        Option.None => { return false }
+    }
+    if elements.len() == 0 || elements.len() > 10 { return false }
+    for el in elements {
+        if el.type_code != 14 { return false }
+        let hook_children: Vec<Field> = el.children
+        let has_code: bool = false
+        let has_hash: bool = false
+        for g in hook_children {
+            let gname: str = bp_field_name(Profile.Xahau, g.type_code, g.field_code)
+            if gname == "CreateCode" {
+                has_code = true
+                if g.raw.len() > 65535 { return false }
+            }
+            if gname == "HookHash" {
+                has_hash = true
+                if g.raw.len() != 32 { return false }
+            }
+            if gname == "HookApiVersion" {
+                if g.raw.len() != 2 { return false }
+                if g.raw[0] != 0u8 || g.raw[1] != 0u8 { return false }
+            }
+        }
+        if has_code && has_hash { return false }
+        if !has_code && !has_hash { return false }
+    }
+    true
+}
+
 pub fn bag_validate_tx(bag: TxBag) -> bool {
     if !bag_validate_wire(bag) { return false }
     if !bag_has(bag, "TransactionType") { return false }
@@ -413,16 +645,22 @@ pub fn bag_validate_tx(bag: TxBag) -> bool {
     let tx_name: str = match bag_get(bag, "TransactionType") {
         Option.Some(raw) => {
             if raw.len() != 2 { return false }
-            tx_type_name(raw[0].to_u32() * 256 + raw[1].to_u32())
+            bp_tx_name(bag.profile, raw[0].to_u32() * 256 + raw[1].to_u32())
         }
         Option.None => { return false }
     }
     if tx_name.len() == 0 { return false }
     for f in bag.fields {
-        let name: str = field_name(f.type_code, f.field_code)
-        if !field_permitted(tx_name, name) { return false }
+        let name: str = bp_field_name(bag.profile, f.type_code, f.field_code)
+        if !field_permitted(bag.profile, tx_name, name) { return false }
     }
     if !required_present(bag, tx_name) { return false }
+    match bag.profile {
+        Profile.Xahau => {
+            if tx_name == "SetHook" && !sethook_rules_ok(bag) { return false }
+        }
+        Profile.XRPL => {}
+    }
     match bag_get(bag, "Fee") {
         Option.Some(raw) => {
             if raw.len() != 8 { return false }
@@ -474,20 +712,20 @@ priv fn be64(v: u64) -> Vec<u8> {
 /// Adds a UInt16 field (TransactionType rides bag_new; this
 /// serves the other UInt16 fields).
 pub fn bag_u16(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
-    if field_type_of(name) != 1 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 1 { return Option<TxBag>.None }
     bag_add(bag, name, be16(v))
 }
 
 /// Adds a UInt32 field: Sequence, Flags, tags, expirations,
 /// and their kin.
 pub fn bag_u32(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
-    if field_type_of(name) != 2 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 2 { return Option<TxBag>.None }
     bag_add(bag, name, be32(v))
 }
 
 /// Adds a UInt8 field.
 pub fn bag_u8(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
-    if field_type_of(name) != 16 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 16 { return Option<TxBag>.None }
     let raw: Vec<u8> = []
     raw.push((v % 256).to_u8())
     bag_add(bag, name, raw)
@@ -495,13 +733,13 @@ pub fn bag_u8(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
 
 /// Adds a UInt64 field.
 pub fn bag_u64(bag: TxBag, name: str, v: u64) -> Option<TxBag> {
-    if field_type_of(name) != 3 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 3 { return Option<TxBag>.None }
     bag_add(bag, name, be64(v))
 }
 
 /// Adds an Int32 field through the codec's sign-flipped form.
 pub fn bag_i32(bag: TxBag, name: str, v: i64) -> Option<TxBag> {
-    if field_type_of(name) != 10 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 10 { return Option<TxBag>.None }
     match encode_i32(v) {
         Option.Some(raw) => bag_add(bag, name, raw),
         Option.None => Option<TxBag>.None,
@@ -512,20 +750,20 @@ pub fn bag_i32(bag: TxBag, name: str, v: i64) -> Option<TxBag> {
 /// its exact bytes. The fixed length check in bag_add binds
 /// the size to the type.
 pub fn bag_hash(bag: TxBag, name: str, bytes: Vec<u8>) -> Option<TxBag> {
-    let t: u32 = field_type_of(name)
+    let t: u32 = bp_field_type(bag.profile, name)
     if t != 4 && t != 5 && t != 17 && t != 21 { return Option<TxBag>.None }
     bag_add(bag, name, bytes)
 }
 
 /// Adds a Blob field from its bytes.
 pub fn bag_blob(bag: TxBag, name: str, bytes: Vec<u8>) -> Option<TxBag> {
-    if field_type_of(name) != 7 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 7 { return Option<TxBag>.None }
     bag_add(bag, name, bytes)
 }
 
 /// Adds an AccountID field from its 20 account ID bytes.
 pub fn bag_account(bag: TxBag, name: str, id: Vec<u8>) -> Option<TxBag> {
-    if field_type_of(name) != 8 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 8 { return Option<TxBag>.None }
     if id.len() != 20 { return Option<TxBag>.None }
     bag_add(bag, name, id)
 }
@@ -569,7 +807,7 @@ pub fn native_amount_bytes(drops: u64) -> Option<Vec<u8>> {
 
 /// Adds an Amount field in native drops form.
 pub fn bag_amount_drops(bag: TxBag, name: str, drops: u64) -> Option<TxBag> {
-    if field_type_of(name) != 6 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 6 { return Option<TxBag>.None }
     match native_amount_bytes(drops) {
         Option.Some(raw) => bag_add(bag, name, raw),
         Option.None => Option<TxBag>.None,
@@ -580,7 +818,7 @@ pub fn bag_amount_drops(bag: TxBag, name: str, drops: u64) -> Option<TxBag> {
 /// currency code, and the issuer account ID bytes ride the
 /// amounts piece's serializer.
 pub fn bag_amount_iou(bag: TxBag, name: str, value_text: str, currency_code: str, issuer: Vec<u8>) -> Option<TxBag> {
-    if field_type_of(name) != 6 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 6 { return Option<TxBag>.None }
     match currency_bytes(currency_code) {
         Option.Some(cur) => {
             match serialize_iou_amount(value_text, cur, issuer) {
@@ -603,7 +841,7 @@ pub fn bag_currency(bag: TxBag, name: str, code: str) -> Option<TxBag> {
 /// Adds a PathSet field from path elements, through the types
 /// piece's serializer.
 pub fn bag_pathset(bag: TxBag, name: str, paths: Vec<Vec<PathElement>>) -> Option<TxBag> {
-    if field_type_of(name) != 18 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 18 { return Option<TxBag>.None }
     match serialize_pathset(paths) {
         Option.Some(raw) => bag_add(bag, name, raw),
         Option.None => Option<TxBag>.None,
@@ -624,6 +862,14 @@ pub fn bag_vector256(bag: TxBag, name: str, entries: Vec<Vec<u8>>) -> Option<TxB
 /// type code, then field code. Nested values stand already
 /// encoded in each field's raw bytes.
 pub fn encode_fields(fields: Vec<Field>) -> Vec<u8> {
+    encode_fields_p(Profile.XRPL, fields)
+}
+
+/// Encodes a field list in canonical order under a named
+/// profile. The sort is by type code, then field code. The
+/// re-encode dispatches on the profile, so its VLEN set is the
+/// profile's own.
+pub fn encode_fields_p(profile: Profile, fields: Vec<Field>) -> Vec<u8> {
     let sorted: Vec<Field> = []
     for f in fields {
         let next: Vec<Field> = []
@@ -638,7 +884,7 @@ pub fn encode_fields(fields: Vec<Field>) -> Vec<u8> {
         if !placed { next.push(f.clone()) }
         sorted = next
     }
-    reencode_fields(sorted)
+    reencode_fields_p(profile, sorted)
 }
 
 /// The object value bytes for a field list: the encoded fields
@@ -651,7 +897,7 @@ pub fn object_bytes(fields: Vec<Field>) -> Vec<u8> {
 
 /// Adds an STObject field whose value is the given field list.
 pub fn bag_object(bag: TxBag, name: str, child_fields: Vec<Field>) -> Option<TxBag> {
-    if field_type_of(name) != 14 { return Option<TxBag>.None }
+    if bp_field_type(bag.profile, name) != 14 { return Option<TxBag>.None }
     bag_add(bag, name, object_bytes(child_fields))
 }
 
@@ -660,8 +906,14 @@ pub fn bag_object(bag: TxBag, name: str, child_fields: Vec<Field>) -> Option<TxB
 /// object bytes, and the array closes with the array end
 /// marker.
 pub fn array_bytes(element_name: str, elements: Vec<Vec<Field>>) -> Option<Vec<u8>> {
-    let t: u32 = field_type_of(element_name)
-    let c: u32 = field_code_of(element_name)
+    array_bytes_p(Profile.XRPL, element_name, elements)
+}
+
+/// The array value bytes under a named profile: the element
+/// field's codes come from the profile's tables.
+pub fn array_bytes_p(profile: Profile, element_name: str, elements: Vec<Vec<Field>>) -> Option<Vec<u8>> {
+    let t: u32 = bp_field_type(profile, element_name)
+    let c: u32 = bp_field_code(profile, element_name)
     if t != 14 { return Option<Vec<u8>>.None }
     let out: Vec<u8> = []
     for el in elements {
@@ -674,8 +926,8 @@ pub fn array_bytes(element_name: str, elements: Vec<Vec<Field>>) -> Option<Vec<u
 
 /// Adds an STArray field from its element field lists.
 pub fn bag_array(bag: TxBag, name: str, element_name: str, elements: Vec<Vec<Field>>) -> Option<TxBag> {
-    if field_type_of(name) != 15 { return Option<TxBag>.None }
-    match array_bytes(element_name, elements) {
+    if bp_field_type(bag.profile, name) != 15 { return Option<TxBag>.None }
+    match array_bytes_p(bag.profile, element_name, elements) {
         Option.Some(raw) => bag_add(bag, name, raw),
         Option.None => Option<TxBag>.None,
     }
@@ -691,7 +943,7 @@ pub fn bag_array(bag: TxBag, name: str, element_name: str, elements: Vec<Vec<Fie
 /// empty.
 pub fn bag_serialize(bag: TxBag) -> Option<Vec<u8>> {
     if !bag_validate_tx(bag) { return Option<Vec<u8>>.None }
-    Option<Vec<u8>>.Some(encode_fields(bag.fields))
+    Option<Vec<u8>>.Some(encode_fields_p(bag.profile, bag.fields))
 }
 
 /// The signing form of the bag: the signing fields only, in
@@ -702,7 +954,7 @@ pub fn bag_serialize(bag: TxBag) -> Option<Vec<u8>> {
 pub fn bag_signing_fields(bag: TxBag) -> Vec<Field> {
     let out: Vec<Field> = []
     for f in bag.fields {
-        if !field_is_signing(f.type_code, f.field_code) { continue }
+        if !field_is_signing_p(bag.profile, f.type_code, f.field_code) { continue }
         out.push(f.clone())
     }
     out
@@ -718,7 +970,7 @@ pub fn bag_signing_payload(bag: TxBag) -> Option<Vec<u8>> {
     out.push(0x54u8)
     out.push(0x58u8)
     out.push(0x00u8)
-    for b in encode_fields(bag_signing_fields(bag)) { out.push(b) }
+    for b in encode_fields_p(bag.profile, bag_signing_fields(bag)) { out.push(b) }
     Option<Vec<u8>>.Some(out)
 }
 
@@ -746,7 +998,7 @@ pub fn bag_tx_type_is(bag: TxBag, name: str) -> bool {
         Option.Some(raw) => {
             if raw.len() != 2 { return false }
             let code: u32 = raw[0].to_u32() * 256 + raw[1].to_u32()
-            tx_type_name(code) == name
+            bp_tx_name(bag.profile, code) == name
         }
         Option.None => false,
     }
@@ -788,7 +1040,29 @@ pub struct FillInputs {
 pub fn autofill(bag: TxBag, cfg: NetworkConfig, inputs: FillInputs, network_id: Option<u32>) -> Option<TxBag> {
     if cfg.base_fee_drops == 0 { return Option<TxBag>.None }
     if inputs.signers_count > 32 { return Option<TxBag>.None }
-    match network_id {
+    // Batch D.2 profile and config agreement (SUB-05,
+    // mechanical): the config's network identity must stand in
+    // the bag profile's declared set. The refusal lands before
+    // any field is filled, so no approval-relevant output
+    // exists for a mismatched pair.
+    if !profile_admits_network(bag.profile, cfg.network_id) { return Option<TxBag>.None }
+    // The effective supplied identity: the caller's explicit
+    // argument when one stands; otherwise, under the Xahau
+    // profile, the config's own network ID, because on Xahau
+    // the config's network_id is a wire value a transaction
+    // carries. Under XRPL the config's network_id stays a
+    // registry label, as Batch C.1 ruled, and no identity is
+    // supplied by the config alone.
+    let effective_id: Option<u32> = match network_id {
+        Option.Some(nid) => Option<u32>.Some(nid),
+        Option.None => {
+            match bag.profile {
+                Profile.Xahau => Option<u32>.Some(cfg.network_id.to_u32()),
+                Profile.XRPL => Option<u32>.None,
+            }
+        }
+    }
+    match effective_id {
         Option.Some(nid) => {
             match bag_get(bag, "NetworkID") {
                 Option.Some(raw) => {
@@ -831,7 +1105,7 @@ pub fn autofill(bag: TxBag, cfg: NetworkConfig, inputs: FillInputs, network_id: 
             Option.None => { return Option<TxBag>.None }
         }
     }
-    match network_id {
+    match effective_id {
         Option.Some(nid) => {
             if !bag_has(out, "NetworkID") {
                 match bag_u32(out, "NetworkID", nid) {
@@ -862,7 +1136,7 @@ pub fn multisign_payload(bag: TxBag, signer_id: Vec<u8>) -> Option<Vec<u8>> {
     out.push(0x4du8)
     out.push(0x54u8)
     out.push(0x00u8)
-    for b in encode_fields(bag_signing_fields(bag)) { out.push(b) }
+    for b in encode_fields_p(bag.profile, bag_signing_fields(bag)) { out.push(b) }
     for b in signer_id { out.push(b) }
     Option<Vec<u8>>.Some(out)
 }
@@ -940,7 +1214,7 @@ priv fn signers_entries(bag: TxBag) -> (Vec<Vec<Field>>, bool) {
                 return (out, false)
             }
             let inner: Vec<u8> = first_bytes(f.raw, f.raw.len() - 1)
-            match decode_blob(inner) {
+            match decode_blob_p(bag.profile, inner) {
                 Option.Some(elements) => {
                     for el in elements {
                         if el.type_code != 14 { return (out, false) }
@@ -1016,7 +1290,7 @@ pub fn signature_state(bag: TxBag) -> str {
 /// not decode is malformed.
 pub fn signature_state_blob(blob: Vec<u8>) -> str {
     match decode_blob(blob) {
-        Option.Some(fields) => signature_state(TxBag { fields: fields }),
+        Option.Some(fields) => signature_state(TxBag { profile: Profile.XRPL, fields: fields }),
         Option.None => "malformed",
     }
 }
@@ -1161,7 +1435,7 @@ pub fn combine_blobs(blobs: Vec<Vec<u8>>) -> Option<Vec<u8>> {
         for m in mine { entries.push(m.clone()) }
     }
     if entries.len() == 0 { return Option<Vec<u8>>.None }
-    let bag: TxBag = TxBag { fields: base_fields }
+    let bag: TxBag = TxBag { profile: Profile.XRPL, fields: base_fields }
     match bag_attach_signers(bag, entries) {
         Option.Some(with_signers) => bag_serialize(with_signers),
         Option.None => Option<Vec<u8>>.None,

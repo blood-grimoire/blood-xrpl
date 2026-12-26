@@ -291,7 +291,7 @@ priv fn render_into(profile: Profile, mut lines: Vec<str>, fields: Vec<Field>, p
         let label: str = if name.len() > 0 { name } else { "T${f.type_code}F${f.field_code}" }
         let path: str = if prefix.len() > 0 { "${prefix}.${label}" } else { label }
         lines.push("${path} ${render_type_name(profile, f.type_code)} ${render_value(profile, f, label)}")
-        if f.type_code == 14 {
+        if f.type_code == 14 || f.type_code == 25 {
             render_into(profile, mut lines, f.children, path)
         }
         if f.type_code == 15 {
@@ -361,7 +361,7 @@ priv fn render_value(profile: Profile, f: Field, label: str) -> str {
             Option.Some(s) => s,
             Option.None => "INVALID",
         }
-    } else if f.type_code == 14 {
+    } else if f.type_code == 14 || f.type_code == 25 {
         "OBJECT"
     } else if f.type_code == 15 {
         "ARRAY"
@@ -545,7 +545,15 @@ priv fn read_value(profile: Profile, bytes: Vec<u8>, pos: u64, type_code: u32) -
             }
             Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
         }
-    } else if class == 4 {
+    } else if class == 4 || (class == 8 && p_type_name(profile, type_code) == "XChainBridge") {
+        // XChainBridge (type 25 in both profiles) carries an
+        // object value exactly as STObject does, but the
+        // definitions place it outside the generated wire
+        // table, so the table answers class 8 for it. The
+        // bridge fields inside are ordinary fields. Batch D.2
+        // names this one shape explicitly so the XChain types
+        // can prepare under both profiles; every other class-8
+        // type still refuses.
         match parse_fields(profile, bytes, pos, true) {
             Option.Some((children, next)) => {
                 Option<(Vec<u8>, Vec<Field>, u64)>.Some(
