@@ -921,3 +921,191 @@ Xahau decode suite stands at 42/42 with 7/7 XRPL refusals.
   DISAGREE with the differing fields.
 - The court standard is agreement. A piece is done when the Blood
   tests pass and the independent check agrees.
+
+## Batch D.2 — Xahau transaction preparation and the SetHook evidence package
+
+Batch D.2 lands migration stages 4 and 5 of the Batch D
+reconnaissance. Prepare now speaks both profiles. The
+SetHook evidence package (SH-01 to SH-20) stands as its own
+cross-check suite. The signing boundary does not move:
+prepare produces UNSIGNED transactions and signing payloads
+only. No submission code stands added, no signer stands
+added, no spell changes, no MCP changes.
+
+### Prepare under a profile
+
+`TxBag` carries its `Profile` from construction onward. The
+profile is an explicit immutable value in the bag, never a
+mutable global, and every prepare lookup — field name, field
+code, field type, wire class, fixed length, transaction
+type code, signing classification — dispatches on the bag's
+profile into that profile's generated tables. No code in
+the prepare path reads a profile-blind literal.
+
+The counts, probed through the driver over both
+definitions: the XRPL profile carries 82 transaction types
+and refuses the 18 Xahau-only types by absence (codes 22,
+93, and 99 stand unassigned there). The Xahau profile
+carries 76 transaction types and refuses the 24 XRPL-only
+types by absence. The shared types prepare under their
+profile's codes: 23 of them carry a different code on
+Xahau, and the code always comes from the profile's table.
+(The recon's count of 59 shared names includes the
+`Invalid` placeholder both definitions carry at code -1;
+the probe over real types counts 58 shared, 18 Xahau-only,
+and 24 XRPL-only, a union of 100.)
+
+One wire shape stands named explicitly in both profiles.
+XChainBridge (type 25 in both) carries an object value
+exactly as STObject does, but the definitions place it
+outside the generated wire table (class 8). `decode.blood`
+and `prepare.blood` name that one shape so the XChain types
+can prepare; every other class-8 type still refuses. The
+bridge's Issue fields (LockingChainIssue, IssuingChainIssue)
+remain class 8 and refuse; the cross-check's
+XChainCreateClaimID case carries a door-only bridge, and
+says so.
+
+### Profile and NetworkConfig agreement
+
+Each profile declares its network identity set: XRPL
+admits 0, 1, and 2; Xahau admits 21337 (mainnet) and 21338
+(testnet). `autofill` refuses a NetworkConfig whose
+network_id stands outside the bag profile's set, before any
+field is filled. Under the Xahau profile the config's
+network_id is a wire value: a bag that already carries a
+conflicting NetworkID refuses the fill, and autofill never
+overwrites a NetworkID. This extends the Batch C.1 BG-08
+rule and gives SUB-05 its mechanical check: the profile
+travels with the bag from preparation onward, so a network
+change after evaluation changes the carried value. A label
+that names a transaction also names its profile:
+`bag_label` renders "SetHook [profile Xahau]".
+
+### Enablement honesty
+
+Preparation under the Xahau profile is a serialization
+claim only. Definitions presence is not enablement. The
+batch queried the Xahau testnet node directly (the
+`feature` command, 2026-12-26 about 04:42 UTC, validated
+ledger 15247326): 117 amendments, 91 reported enabled, 26
+reported not enabled. The raw answer stands at
+`crosscheck/xahau_feature_record.json`; the family mapping
+stands at `crosscheck/ENABLEMENT.md`. Families the network
+reports enabled (Hooks, Import, ClaimReward, Cron, Remarks,
+Remit, OnChainManifests, URIToken, PriceOracle, Clawback,
+Checks, DepositPreauth) may be claimed enabled on testnet
+with that receipt. Families the network reports NOT enabled
+(Escrow, PayChan, the NFToken base amendments, MultiSign)
+and every family no amendment name maps to carry no
+enablement claim: prepared does NOT mean network-accepted.
+Preparation is not blocked on enablement either.
+
+### Q2 — the Xahau formats source, interim derivation
+
+The Xahau definitions carry no TRANSACTION_FORMATS, so
+stage-2 required-field and permitted-field validation
+under the Xahau profile needed a formats source from
+elsewhere. The derivation stands in
+`crosscheck/gen_xahau_formats.py`, run against xahau-py
+3.0.0's transaction models: the models' dataclass fields
+give each type's permitted set, and the fields the models
+mark required give the required set. It covers 55 of the
+77 Xahau definitions types. The generated table is
+`formats_xahau.blood`; the derivation record is
+`crosscheck/xahau_formats.json`. (Two counts in the recon
+materials name different xahau-py surfaces, and this
+chapter keeps them distinct: xahau-py's codec definitions
+name 43 transaction types — its encoding surface — while
+its transaction models cover 55 of the Xahau definitions
+types. The formats derivation uses the models; the
+cross-check oracles use the codec only inside its 43-type
+surface.) Types the derivation does not cover — CronSet,
+SetRemarks, SetManifest, the Credential family, the
+MPToken family, NFTokenModify, PermissionedDomain, the
+pseudo-transactions, and the rest of the 22 — carry stage-1
+wire validation plus profile type and field existence only,
+with this limitation named beside them here. Q2 stays OPEN
+for SOL; the derivation is the interim answer, not a
+silent decision. xahau-py is an oracle, never a runtime
+dependency; it also cannot share a site-packages with
+xrpl-py 5.2.0 (websockets below 12 against 15 and above),
+so it stands installed in its own venv at
+`~/workspace/tools/xahau-venv`, read through PYTHONPATH by
+the system interpreter.
+
+### The SetHook evidence package
+
+`crosscheck/xahau_sethook.py` runs SH-01 to SH-20, each
+case with its expected result named before the run and its
+fixture source named in the script. All 20 cases pass, 50
+checks counted per case. The court blobs judge SH-01,
+SH-05, and the court halves of SH-07 and SH-08. Constructed
+variants judge against xahau-py inside its valid surface
+(SetHook stands in it, code 22 in both sources); the
+wrong-length and oversize shapes judge against the
+reference encoder in `crosscheck/xahau_ref.py` (pinned
+definitions, own implementation). The pinned xahau.js
+fixture corpus carries no SetHook fixture at the pinned
+head; `crosscheck/fixtures-xahau-js/PROVENANCE.md` records
+that, and the Remit and UNLReport fixtures vendored there
+judge their cases in the prepare cross-check instead.
+
+The size boundaries stand named before construction.
+CreateCode: 65,535 bytes, from the Xahau Hooks
+documentation (maxHookWasmSize returns 0xFFFF, checked in
+preflight; docs.xahau.tools, CreateCode field page, read
+2026-12-26). Hooks array: 10 entries, from the Xahau
+documentation of Hook chains. SH-14's total boundary is
+the largest total constructible under those two caps
+together — 10 Hook entries each carrying a 65,535-byte
+CreateCode, about 655 kilobytes of transaction — because
+no separate documented total-transaction byte cap stands
+in the sources read; the package names the composed
+boundary under its true name rather than inventing one.
+The stage-2 SetHook rules in `prepare.blood` implement
+exactly the package's refusals: both CreateCode and
+HookHash refuse, neither refuses, a HookHash off 32 bytes
+refuses, a HookApiVersion other than 0 refuses, a
+CreateCode past 65,535 bytes refuses, an eleventh Hook
+refuses.
+
+SH-16 records one nuance in the open. The pinned Xahau
+definitions flag the EmittedTxn field itself
+isSigningField true. The exclusion the case proves stands
+at the prepare layer: the signature carriers (TxnSignature,
+Signers, Signature, MasterSignature) are non-signing in
+the generated Xahau table, and an EmittedTxn field cannot
+enter a prepared SetHook at all — stage 2 refuses it — so
+it can never reach a signing payload.
+
+Serialization evidence only. A correctly serialized
+SetHook transaction does NOT establish that its Hook code
+is safe to deploy (SOL section 8.2). No safety claim
+stands anywhere in this package.
+
+### The prepare cross-check growth
+
+`crosscheck/xahau_prepare.py` stands at 127/127 AGREE. It
+covers one preparable case per Xahau-only type family
+(SetHook, Invoke, Import, ClaimReward, CronSet, SetRemarks,
+Remit, SetManifest, URITokenMint, URITokenBurn,
+URITokenBuy), the shared types under shifted codes (DIDSet
+58, OracleSet 60, MPTokenIssuanceCreate 63,
+CredentialCreate 67, XChainCreateClaimID 50), refusal cases
+in both directions, a bag-opening probe over every Xahau
+definitions type, and the agreement-check refusals and the
+matching fill. Each case names its oracle: xahau-py inside
+its valid surface, the xahau.js fixtures at the pinned
+head (Remit, UNLReport), or the reference encoder.
+
+### The verdicts
+
+`blood check` ok. `blood lint` 0 findings, the one
+recorded `clone_in_loop` allowance unchanged, no new
+allowance. `blood test` 83/83; the count stood at 76 after
+Batch D.1, and this batch adds 7 tests. Every
+`BASELINE.md` suite stands at or above its frozen count,
+and the D.1 Xahau decode suite stands at 42/42 with 7/7
+XRPL refusals. The full regression table stands in the
+batch's closing report.

@@ -124,3 +124,19 @@ carrying its source identity. The profile is an explicit
 immutable value (`Profile` in `decode.blood`), never a mutable
 global, and the decode entry points dispatch on it. Prepare
 accepts no Xahau profile yet; that is Batch D.2.
+
+Batch D.2 threaded the same value through prepare: `TxBag`
+carries its `Profile`, and bag construction, serialization,
+validation, autofill, and the signing-payload paths all
+dispatch on it. The agreement rule is mechanical: each
+profile declares its network identity set, and autofill
+refuses a NetworkConfig outside the bag profile's set and a
+bag NetworkID that conflicts with the supplied identity.
+Stage-2 validation under the Xahau profile derives its
+required and permitted fields from the xahau-py 3.0.0
+transaction models (`formats_xahau.blood`, generated; Q2
+stays OPEN for SOL as an interim derivation). Enablement is
+not a definitions fact: the batch's claims rest on the
+testnet node's own `feature` answer, recorded in
+`crosscheck/ENABLEMENT.md`. The signing boundary does not
+move.
