@@ -30,6 +30,12 @@ OUT = os.path.join(HERE, "..", "fields.blood")
 #   5 STArray
 #   6 PathSet
 #   7 Vector256 (variable length, multiple of 32)
+# A type is VL-encoded on the wire when its class is 2 or 7.
+# The generator emits that fact as `type_is_vlen`, so the codec
+# asks the definitions instead of keeping a hand-grown list of
+# type codes. BG-02 (the SOL audit) found the hand list: it named
+# 7 and 8 and dropped the Vector256 length prefix on re-encode.
+VLEN_CLASSES = (2, 7)
 #   8 named, no wire reader in this codec: refuse. The Number type
 #     stands here (the codec refuses it), the definitions' pseudo
 #     types stand here (Done, LedgerEntry, Metadata, NotPresent,
@@ -138,6 +144,20 @@ def main():
             continue
         lines.append(f"    if code == {code} {{ return {WIRE_CLASS[name]} }}")
     lines.append("    0")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// True when the type carries a variable length prefix on")
+    lines.append("/// the wire. The VL-encoded classes are 2 (Blob,")
+    lines.append("/// AccountID) and 7 (Vector256). Generated from the wire")
+    lines.append("/// table, so a definitions swap updates this answer with")
+    lines.append("/// the rest of the tables.")
+    lines.append("pub fn type_is_vlen(code: u32) -> bool {")
+    for name, code in sorted(types.items(), key=lambda kv: kv[1]):
+        if code < 0:
+            continue
+        v = "true" if WIRE_CLASS[name] in VLEN_CLASSES else "false"
+        lines.append(f"    if code == {code} {{ return {v} }}")
+    lines.append("    false")
     lines.append("}")
     lines.append("")
     lines.append("/// The fixed wire length of a type code whose wire class is")

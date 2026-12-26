@@ -440,6 +440,44 @@ pub fn type_wire_class(code: u32) -> u32 {
     0
 }
 
+/// True when the type carries a variable length prefix on
+/// the wire. The VL-encoded classes are 2 (Blob,
+/// AccountID) and 7 (Vector256). Generated from the wire
+/// table, so a definitions swap updates this answer with
+/// the rest of the tables.
+pub fn type_is_vlen(code: u32) -> bool {
+    if code == 0 { return false }
+    if code == 1 { return false }
+    if code == 2 { return false }
+    if code == 3 { return false }
+    if code == 4 { return false }
+    if code == 5 { return false }
+    if code == 6 { return false }
+    if code == 7 { return true }
+    if code == 8 { return true }
+    if code == 9 { return false }
+    if code == 10 { return false }
+    if code == 11 { return false }
+    if code == 14 { return false }
+    if code == 15 { return false }
+    if code == 16 { return false }
+    if code == 17 { return false }
+    if code == 18 { return false }
+    if code == 19 { return true }
+    if code == 20 { return false }
+    if code == 21 { return false }
+    if code == 22 { return false }
+    if code == 23 { return false }
+    if code == 24 { return false }
+    if code == 25 { return false }
+    if code == 26 { return false }
+    if code == 10001 { return false }
+    if code == 10002 { return false }
+    if code == 10003 { return false }
+    if code == 10004 { return false }
+    false
+}
+
 /// The fixed wire length of a type code whose wire class is
 /// 1. Zero for every other class.
 pub fn type_fixed_len(code: u32) -> u64 {

@@ -72,11 +72,19 @@ pub fn decode_blob(bytes: Vec<u8>) -> Option<Vec<Field>> {
 /// Rebuilds the wire bytes of decoded fields: each field's header
 /// followed by its raw value bytes. Over a decoded blob this
 /// returns the input.
+///
+/// The length prefix rides every VL-encoded type. Which types
+/// those are comes from the generated definitions (`type_is_vlen`
+/// in `fields.blood`): Blob, AccountID, and Vector256. An earlier
+/// version of this function named type codes 7 and 8 by hand and
+/// dropped the Vector256 prefix on re-encode. The SOL audit
+/// (BG-02) found the defect by reading. The hand list is gone;
+/// the definitions answer now.
 pub fn reencode_fields(fields: Vec<Field>) -> Vec<u8> {
     let out: Vec<u8> = []
     for f in fields {
         write_field_header(mut out, f.type_code, f.field_code)
-        if f.type_code == 7 || f.type_code == 8 {
+        if type_is_vlen(f.type_code) {
             write_vlen_prefix(mut out, f.raw.len())
         }
         for b in f.raw { out.push(b) }

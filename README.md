@@ -143,7 +143,11 @@ Lint reports 0 findings.
   every type the codec writes, plus Hash128, Hash192, Int32,
   PathSet, and Vector256. The Number type and the MPT amount form
   refuse, and any fault refuses the whole blob.
-- Re-encoding a decoded blob returns the input bytes.
+- Re-encoding a decoded blob returns the input bytes. The
+  claim stands scoped to the decode corpus; the corpus at this
+  batch held no top-level Vector256 field, and the claim did
+  not cover that shape until the foundation repair grew the
+  corpus. See the foundation repair section below.
 - Cross-check: 161 of 161 rendered lines agree across 14 fixture
   blobs, re-encodes byte-identical. The corpus covers the native
   Payments, IOU forms, a TrustSet, an OfferCreate, three memo
@@ -368,6 +372,47 @@ with its own receipts. Echo carries this package's codec as
 byte-pinned copies, and its cross-check proves the pinning on
 every run. The grimoire repo carries the roster and the
 coverage matrix.
+
+## Foundation repair — BG-02, the Vector256 length prefix
+
+The SOL audit read the decoder and found a defect the corpus
+had not covered. `reencode_fields` restored the variable length
+prefix for type codes 7 and 8, named by hand. Vector256 is type
+19. It is VL-encoded on the wire. A top-level Vector256 field
+lost its length prefix on re-encode, and the re-encoded bytes
+differed from the input. The rendered lines stayed correct; the
+round trip broke.
+
+The repair removes the hand list. The generator now emits
+`type_is_vlen` from the wire table in `gen_fields.py`: the
+VL-encoded classes are 2 (Blob, AccountID) and 7 (Vector256).
+The re-encoder asks the generated definitions, as the decoder
+already does for its dispatch. A definitions swap updates the
+answer with the rest of the tables.
+
+The corpus grew to cover the shape. Five fixtures join the
+decode cross-check: a top-level Hashes field with zero, one,
+three, and seven entries (seven takes the two-byte prefix form),
+and an Amendments ledger entry carrying its Vector256 at top
+level. Five adversarial fixtures stand beside them: a truncated
+value, an over-claimed length, a length that is not a multiple
+of 32, a truncated two-byte prefix, and a bad Vector256 tail
+after a good field. Each malformed blob refuses whole.
+
+The verdicts after the repair: `blood check` ok, `blood lint`
+0 findings, `blood test` 45/45 (the batch added two decode
+tests). The decode cross-check stands at 188/188 fields across
+20 fixture blobs, with 5/5 adversarial refusals. Every prior
+suite re-ran at its recorded count: codec 15/15, amounts
+293/293, keys 30/30, types 81/81, tx-ID 4/4, X-address 103/103,
+RIPEMD-160 9/9, sign 18/18, secp256k1 40/40, and the xrpl.js
+fixture check at 18/18 encodes, 157/157 rendered lines, 18/18
+re-encodes.
+
+The round-trip claim now stands at its true scope: re-encoding
+a decoded blob returns the input bytes across the whole decode
+corpus, the Vector256 shapes included. A shape outside the
+corpus carries no claim until a fixture covers it.
 
 ## Run the checks
 

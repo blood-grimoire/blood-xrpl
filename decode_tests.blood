@@ -105,6 +105,96 @@ test "a memo-bearing payment decodes through the array machinery" {
     }
 }
 
+test "vector256 fields keep their length prefix on re-encode" {
+    // BG-02: the re-encoder once dropped the Vector256 length
+    // prefix. The fixtures come from the xrpl-py oracle
+    // (crosscheck/decode.py carries the same blobs). Hashes is
+    // field 2 of type 19; its header is 0x02 0x13.
+    let h1: str = "abababababababababababababababababababababababababababababababab"
+    let h2: str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    let h3: str = "0101010101010101010101010101010101010101010101010101010101010101"
+    // Zero entries: the prefix is 0x00 and no bytes follow.
+    match decode_blob(d_bytes("021300")) {
+        Option.Some(fields) => {
+            assert fields.len() == 1
+            assert fields[0].raw.len() == 0
+            assert std.enc.hex_str(reencode_fields(fields)) == "021300"
+        }
+        Option.None => assert false,
+    }
+    // One entry: prefix 0x20, one 32-byte hash.
+    let one: str = "021320${h1}"
+    match decode_blob(d_bytes(one)) {
+        Option.Some(fields) => {
+            assert fields.len() == 1
+            assert fields[0].raw.len() == 32
+            assert std.enc.hex_str(reencode_fields(fields)) == one
+            assert render_fields(fields) == "Hashes Vector256 ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"
+        }
+        Option.None => assert false,
+    }
+    // Three entries: prefix 0x60, three hashes.
+    let three: str = "021360${h1}${h2}${h3}"
+    match decode_blob(d_bytes(three)) {
+        Option.Some(fields) => {
+            assert fields.len() == 1
+            assert fields[0].raw.len() == 96
+            assert std.enc.hex_str(reencode_fields(fields)) == three
+        }
+        Option.None => assert false,
+    }
+    // Seven entries: 224 bytes take the two-byte prefix form.
+    let seven: str = "0213c11f${h1}${h1}${h1}${h1}${h1}${h1}${h1}"
+    match decode_blob(d_bytes(seven)) {
+        Option.Some(fields) => {
+            assert fields.len() == 1
+            assert fields[0].raw.len() == 224
+            assert std.enc.hex_str(reencode_fields(fields)) == seven
+        }
+        Option.None => assert false,
+    }
+    // A realistic carrier: the Amendments ledger entry holds its
+    // Vector256 at top level, beside fixed-length fields.
+    let entry: str = "1100662200000000031340${h1}${h2}"
+    match decode_blob(d_bytes(entry)) {
+        Option.Some(fields) => {
+            assert fields.len() == 3
+            assert std.enc.hex_str(reencode_fields(fields)) == entry
+        }
+        Option.None => assert false,
+    }
+}
+
+test "malformed vector256 fields refuse whole" {
+    let h1: str = "abababababababababababababababababababababababababababababababab"
+    // The prefix claims 64 bytes and only 32 follow.
+    match decode_blob(d_bytes("021340${h1}")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // The prefix claims 96 bytes and only 32 follow.
+    match decode_blob(d_bytes("021360${h1}")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // The length is not a multiple of 32.
+    match decode_blob(d_bytes("021310ababababababababababababababab")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // The two-byte length prefix is itself truncated.
+    match decode_blob(d_bytes("0213c1")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // A valid field followed by a truncated Vector256 refuses
+    // the whole blob; the good field does not rescue it.
+    match decode_blob(d_bytes("120000021340${h1}")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
+
 test "broken and out-of-scope blobs refuse whole" {
     // Truncated mid-field.
     match decode_blob(d_bytes("12000022800000")) {

@@ -109,7 +109,42 @@ def fixtures(encode):
         "Sequence": 792138,
     }
     out["accountroot ledger entry"] = encode(acct_root)
+    # BG-02 fixtures: a top-level Vector256 field (Hashes, type
+    # 19). The re-encoder once dropped its length prefix. Zero,
+    # one, three, and seven entries; seven takes the two-byte
+    # prefix form. The Amendments entry carries its Vector256 at
+    # top level beside fixed-length fields.
+    h1, h2, h3 = "AB" * 32, "CD" * 32, "01" * 32
+    out["vector256 zero entries"] = encode({"Hashes": []})
+    out["vector256 one entry"] = encode({"Hashes": [h1]})
+    out["vector256 three entries"] = encode({"Hashes": [h1, h2, h3]})
+    out["vector256 seven entries"] = encode({"Hashes": [h1] * 7})
+    out["amendments entry vector256"] = encode({
+        "LedgerEntryType": "Amendments",
+        "Amendments": [h1, h2],
+        "Flags": 0,
+    })
     return out
+
+
+def refusals():
+    """Hand-built malformed Vector256 blobs (Level 2). The Blood
+    decoder must refuse each one whole. The oracle is not asked:
+    these bytes stand outside the oracle's grammar by design."""
+    h1 = "ab" * 32
+    return {
+        # Prefix claims 64 bytes, only 32 follow.
+        "vector256 truncated value": "021340" + h1,
+        # Prefix claims 96 bytes, only 32 follow.
+        "vector256 over-claimed length": "021360" + h1,
+        # Length 16 is not a multiple of 32.
+        "vector256 ragged length": "021310" + "ab" * 16,
+        # The two-byte length prefix is itself truncated.
+        "vector256 truncated prefix": "0213c1",
+        # A good field first, then a truncated Vector256: the
+        # whole blob refuses.
+        "vector256 bad tail after good field": "120000021340" + h1,
+    }
 
 
 def render_oracle(decode, fields_def):
@@ -223,11 +258,23 @@ def main():
             compare(name, f"line {i}", w, g)
         compare(name, "REENC", blob.lower(), reenc)
 
+    refused = 0
+    refusal_cases = refusals()
+    for name, blob in refusal_cases.items():
+        got_lines, _ = blood_decode(blob)
+        if got_lines is None:
+            refused += 1
+        else:
+            failures.append(f"{name} REFUSAL: xrpl-py=n/a "
+                            f"blood=DECODED")
+
     for f in failures:
         print("MISMATCH", f)
     print(f"decode cross-check: {agree}/{total} fields agree across "
           f"{len(cases)} fixture blobs (xrpl-py == Blood)")
-    return 0 if agree == total else 1
+    print(f"adversarial refusals: {refused}/{len(refusal_cases)} "
+          f"malformed blobs refused whole")
+    return 0 if agree == total and refused == len(refusal_cases) else 1
 
 
 if __name__ == "__main__":
