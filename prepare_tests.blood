@@ -1,0 +1,269 @@
+/// Tests for transaction preparation (Batch C). The byte
+/// expectations come from the xrpl-py cross-check corpus in
+/// `crosscheck/prepare.py`, which regenerates every value from
+/// the oracle live. These tests pin the shapes in Blood: the
+/// canonical field order, the refusal set, the autofill
+/// arithmetic, the multisign sort, the claim payload, and the
+/// blocker names.
+namespace xrpl;
+
+fn p_nibble(c: u8) -> u8 {
+    if c >= 'a' { c - 87u8 } else if c >= 'A' { c - 55u8 } else { c - 48u8 }
+}
+
+fn p_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(p_nibble(s.byte(i)) * 16u8 + p_nibble(s.byte(i + 1)))
+        i = i + 2
+    }
+    out
+}
+
+fn p_hex(bytes: Vec<u8>) -> str {
+    std.enc.hex_str(bytes)
+}
+
+
+fn must_bag(move o: Option<TxBag>) -> TxBag {
+    match o {
+        Option.Some(b) => b,
+        Option.None => TxBag { fields: [] },
+    }
+}
+
+fn must_bytes(move o: Option<Vec<u8>>) -> Vec<u8> {
+    match o {
+        Option.Some(b) => b,
+        Option.None => [],
+    }
+}
+
+fn must_fields(move o: Option<Vec<Field>>) -> Vec<Field> {
+    match o {
+        Option.Some(f) => f,
+        Option.None => [],
+    }
+}
+
+fn p_rep(v: u8, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < n {
+        out.push(v)
+        i = i + 1
+    }
+    out
+}
+
+fn p_cat(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in a { out.push(x) }
+    for y in b { out.push(y) }
+    out
+}
+
+fn p_find(hay: Vec<u8>, needle: Vec<u8>) -> u64 {
+    if needle.len() == 0 || hay.len() < needle.len() { return 0 }
+    let i: u64 = 0
+    while i + needle.len() <= hay.len() {
+        let same: bool = true
+        let k: u64 = 0
+        while k < needle.len() {
+            if hay[i + k] != needle[k] { same = false }
+            k = k + 1
+        }
+        if same { return i + 1 }
+        i = i + 1
+    }
+    0
+}
+
+fn p_base() -> TxBag {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_account_addr(b1, "Destination", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"))
+    let b3: TxBag = must_bag(bag_amount_drops(b2, "Amount", 1000000))
+    let b4: TxBag = must_bag(bag_amount_drops(b3, "Fee", 10))
+    let b5: TxBag = must_bag(bag_u32(b4, "Sequence", 7))
+    must_bag(bag_blob(b5, "SigningPubKey", []))
+}
+
+test "bag builds the oracle payment byte for byte" {
+    match bag_serialize(p_base()) {
+        Option.Some(blob) => assert p_hex(blob) == "12000024000000076140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+        Option.None => assert false
+    }
+}
+
+test "bag refuses a duplicate field" {
+    let b: TxBag = p_base()
+    match bag_u32(b, "Sequence", 8) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "bag refuses an unknown field and an unknown type" {
+    let b: TxBag = p_base()
+    match bag_u32(b, "NoSuchField", 1) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_new("NoSuchType") {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "bag refuses an oversized native amount" {
+    let b: TxBag = must_bag(bag_new("Payment"))
+    match bag_amount_drops(b, "Amount", 4611686018427387904) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "bag refuses a short account and a short hash" {
+    let b: TxBag = must_bag(bag_new("Payment"))
+    match bag_account(b, "Account", p_rep(0x11u8, 19)) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    let c: TxBag = must_bag(bag_new("AccountSet"))
+    match bag_hash(c, "InvoiceID", p_rep(0xabu8, 31)) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "fields serialize in canonical order regardless of insertion order" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_u32(b0, "Sequence", 7))
+    let b2: TxBag = must_bag(bag_blob(b1, "SigningPubKey", []))
+    let b3: TxBag = must_bag(bag_amount_drops(b2, "Fee", 10))
+    let b4: TxBag = must_bag(bag_amount_drops(b3, "Amount", 1000000))
+    let b5: TxBag = must_bag(bag_account_addr(b4, "Destination", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"))
+    let b6: TxBag = must_bag(bag_account_addr(b5, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    match bag_serialize(b6) {
+        Option.Some(blob) => assert p_hex(blob) == p_hex(must_bytes(bag_serialize(p_base())))
+        Option.None => assert false
+    }
+}
+
+test "autofill sets sequence fee and last ledger sequence" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_account_addr(b1, "Destination", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"))
+    let b3: TxBag = must_bag(bag_amount_drops(b2, "Amount", 500))
+    let inputs: FillInputs = FillInputs {
+        sequence: 100, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 5000, signers_count: 0,
+    }
+    match autofill(b3, xrpl_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(filled) => {
+            assert must_bytes(bag_get(filled, "Sequence")) == p_bytes("00000064")
+            assert must_bytes(bag_get(filled, "LastLedgerSequence")) == p_bytes("0000139c")
+            match bag_get(filled, "Fee") {
+                Option.Some(fee) => assert fee == must_bytes(native_amount_bytes(12))
+                Option.None => assert false
+            }
+        }
+        Option.None => assert false
+    }
+}
+
+test "autofill multisign fee multiplies by one plus the signer count" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let inputs: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 10, signers_count: 2,
+    }
+    match autofill(b1, xrpl_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(filled) => {
+            match bag_get(filled, "Fee") {
+                Option.Some(fee) => assert fee == must_bytes(native_amount_bytes(36))
+                Option.None => assert false
+            }
+        }
+        Option.None => assert false
+    }
+}
+
+test "autofill refuses a config with no base fee read" {
+    let b: TxBag = must_bag(bag_new("Payment"))
+    let inputs: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 10, signers_count: 0,
+    }
+    match autofill(b, xahau_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "claim payload carries the CLM prefix the channel and the amount" {
+    let channel: Vec<u8> = []
+    for i in 0..32 { channel.push(i.to_u8()) }
+    match claim_payload(channel, 500000) {
+        Option.Some(payload) => {
+            assert payload.len() == 44
+            assert payload[0] == 0x43u8 && payload[1] == 0x4cu8 && payload[2] == 0x4du8 && payload[3] == 0x00u8
+            assert payload[43] == 0x20u8
+        }
+        Option.None => assert false
+    }
+    match claim_payload(p_rep(0xabu8, 31), 1) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "blocker check names the window and the objects" {
+    let clear: DeleteFacts = DeleteFacts {
+        sequence: 100, ledger_index: 356, escrows: 0, paychans: 0,
+        checks: 0, nftoken_pages: 0, trustlines: 0,
+    }
+    assert account_delete_blockers(clear).len() == 0
+    let blocked: DeleteFacts = DeleteFacts {
+        sequence: 100, ledger_index: 355, escrows: 2, paychans: 0,
+        checks: 0, nftoken_pages: 1, trustlines: 0,
+    }
+    let names: Vec<str> = account_delete_blockers(blocked)
+    assert names.len() == 3
+    assert names[0] == "sequence_window"
+    assert names[1] == "escrows"
+    assert names[2] == "nftoken_pages"
+}
+
+test "signers attach sorted by account id and duplicates refuse" {
+    let lo: Vec<u8> = p_rep(0x11u8, 20)
+    let hi: Vec<u8> = p_rep(0x22u8, 20)
+    let e_hi: Vec<Field> = must_fields(signer_fields(hi, p_cat(p_bytes("ed"), p_rep(0x01u8, 32)), p_rep(0xaau8, 64)))
+    let e_lo: Vec<Field> = must_fields(signer_fields(lo, p_cat(p_bytes("ed"), p_rep(0x02u8, 32)), p_rep(0xbbu8, 64)))
+    let w_hi: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(e_hi), children: e_hi }
+    let w_lo: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(e_lo), children: e_lo }
+    let b: TxBag = p_base()
+    match bag_attach_signers(b, [w_hi, w_lo.clone()]) {
+        Option.Some(with_signers) => {
+            match bag_get(with_signers, "Signers") {
+                Option.Some(raw) => {
+                    // The low account's entry must stand first in
+                    // the array bytes: its account id appears
+                    // before the high account's id.
+                    let first_lo: u64 = p_find(raw, lo)
+                    let first_hi: u64 = p_find(raw, hi)
+                    assert first_lo > 0 && first_hi > 0 && first_lo < first_hi
+                }
+                Option.None => assert false
+            }
+            match bag_attach_signers(p_base(), [w_lo.clone(), w_lo]) {
+                Option.Some(_) => assert false
+                Option.None => assert true
+            }
+        }
+        Option.None => assert false
+    }
+}

@@ -1,0 +1,710 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// Transaction preparation (`namespace xrpl`): Batch C grows the
+/// codec from one transaction type to the working set. Prepare
+/// builds UNSIGNED transactions and exact byte representations
+/// for external approval. Prepare never signs. The signing
+/// boundary stays independent: a prepared transaction leaves this
+/// package unsigned, and any signature enters through the
+/// package's own signing pieces under their lab ruling, or
+/// through an external signer the court does not hold here.
+///
+/// The builder is a field bag. A bag holds decoded-form fields
+/// (the `Field` shape from `decode.blood`), added by field name.
+/// The definitions in `fields.blood` answer every name, type, and
+/// wire class question. Serialization sorts the fields into
+/// canonical order (type code, then field code) and writes them
+/// through the same re-encoder the decoder proves byte-identical
+/// against the oracle. A duplicate field refuses. An unknown
+/// field name refuses. A field whose type the wire table refuses
+/// (class 8) refuses. A value whose length breaks its wire class
+/// refuses. Refusal is a value, never a mangled byte string.
+///
+/// The working set this file prepares, each proven byte for byte
+/// against xrpl-py in `crosscheck/prepare.py`: Payment in full
+/// form (native and IOU amounts, SendMax, DeliverMax, Paths, the
+/// partial payment flag), TrustSet, Clawback, AccountSet,
+/// SetRegularKey, SignerListSet, TicketCreate, DepositPreauth,
+/// AccountDelete, OfferCreate, OfferCancel. The bag itself is
+/// generic: any field the definitions name can enter it, and the
+/// per-type constructors below are conveniences, not walls.
+///
+/// Autofill follows the xrpl-py 5.2.0 rules on fixed inputs, with
+/// one court addition stated in the open: the fee never falls
+/// below the NetworkConfig base fee. The xrpl-py rules: Fee is
+/// the node's open ledger fee; a multisigned transaction pays
+/// the open fee times one plus the signer count; AccountDelete
+/// pays the owner reserve increment; LastLedgerSequence is the
+/// current ledger index plus 20. Sequence and the fee enter only
+/// when absent. A config whose base fee stands at zero names a
+/// network the court has not read, and autofill refuses it.
+///
+/// Multisign preparation assembles the per-signer signing
+/// payload, the per-signer blob, and the combined blob. The
+/// combine refuses two blobs whose unsigned bases differ, a
+/// signer who appears twice, and a base that already carries a
+/// master signature. Signers sort by account ID bytes, as the
+/// ledger requires.
+///
+/// The payment channel claim payload stands here too: the
+/// CLM prefix form a channel claimant signs. The payload is
+/// bytes. Signing the payload stays with the signing pieces.
+///
+/// Tests: `prepare_tests.blood`, plus `crosscheck/prepare.py`
+/// and the live run in `crosscheck/multisign_live.py`.
+namespace xrpl;
+
+/// A transaction under construction: a list of fields in
+/// insertion order. Serialization imposes the canonical order.
+pub struct TxBag {
+    pub fields: Vec<Field>
+}
+
+/// Opens a bag for a transaction type name the definitions
+/// carry. The TransactionType field enters first. A name the
+/// definitions do not carry refuses.
+pub fn bag_new(tx_name: str) -> Option<TxBag> {
+    let code: u32 = tx_type_code_of(tx_name)
+    if tx_type_name(code) != tx_name { return Option<TxBag>.None }
+    let raw: Vec<u8> = []
+    raw.push(((code / 256) % 256).to_u8())
+    raw.push((code % 256).to_u8())
+    let f: Field = Field { type_code: 1, field_code: 2, raw: raw, children: [] }
+    Option<TxBag>.Some(TxBag { fields: [f] })
+}
+
+/// True when the bag already holds the named field.
+pub fn bag_has(bag: TxBag, name: str) -> bool {
+    let t: u32 = field_type_of(name)
+    let c: u32 = field_code_of(name)
+    if t == 0 { return false }
+    for f in bag.fields {
+        if f.type_code == t && f.field_code == c { return true }
+    }
+    false
+}
+
+/// The raw value bytes of the named field, when present.
+pub fn bag_get(bag: TxBag, name: str) -> Option<Vec<u8>> {
+    let t: u32 = field_type_of(name)
+    let c: u32 = field_code_of(name)
+    if t == 0 { return Option<Vec<u8>>.None }
+    for f in bag.fields {
+        if f.type_code == t && f.field_code == c {
+            return Option<Vec<u8>>.Some(f.raw.clone())
+        }
+    }
+    Option<Vec<u8>>.None
+}
+
+/// Adds a field by name with its raw value bytes. The wire
+/// class of the field's type validates the length: a fixed
+/// length type must match its fixed length, an amount must
+/// stand at 8 or 48 bytes, an STObject value must end with the
+/// object end marker, an STArray value with the array end
+/// marker, a PathSet value with its closing zero, a Vector256
+/// value must hold whole 32-byte entries, and a variable length
+/// value must fit the variable length encoding. A duplicate
+/// field refuses. An unknown name refuses.
+pub fn bag_add(bag: TxBag, name: str, raw: Vec<u8>) -> Option<TxBag> {
+    let t: u32 = field_type_of(name)
+    let c: u32 = field_code_of(name)
+    if t == 0 { return Option<TxBag>.None }
+    if bag_has(bag, name) { return Option<TxBag>.None }
+    let class: u32 = type_wire_class(t)
+    if class == 1 {
+        if raw.len() != type_fixed_len(t) { return Option<TxBag>.None }
+    } else if class == 2 {
+        if raw.len() > 918744 { return Option<TxBag>.None }
+    } else if class == 3 {
+        if raw.len() != 8 && raw.len() != 48 { return Option<TxBag>.None }
+    } else if class == 4 {
+        if raw.len() == 0 || raw[raw.len() - 1] != 0xe1u8 { return Option<TxBag>.None }
+    } else if class == 5 {
+        if raw.len() == 0 || raw[raw.len() - 1] != 0xf1u8 { return Option<TxBag>.None }
+    } else if class == 6 {
+        if raw.len() == 0 || raw[raw.len() - 1] != 0x00u8 { return Option<TxBag>.None }
+    } else if class == 7 {
+        if raw.len() % 32 != 0 { return Option<TxBag>.None }
+    } else {
+        return Option<TxBag>.None
+    }
+    let f: Field = Field { type_code: t, field_code: c, raw: raw.clone(), children: [] }
+    let out: Vec<Field> = []
+    for x in bag.fields { out.push(x.clone()) }
+    out.push(f)
+    Option<TxBag>.Some(TxBag { fields: out })
+}
+
+/// Removes the named field when present. The bag without the
+/// field returns either way.
+pub fn bag_drop(bag: TxBag, name: str) -> TxBag {
+    let t: u32 = field_type_of(name)
+    let c: u32 = field_code_of(name)
+    let out: Vec<Field> = []
+    for f in bag.fields {
+        if f.type_code == t && f.field_code == c { continue }
+        out.push(f.clone())
+    }
+    TxBag { fields: out }
+}
+
+priv fn be16(v: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(((v / 256) % 256).to_u8())
+    out.push((v % 256).to_u8())
+    out
+}
+
+priv fn be32(v: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(((v / 16777216) % 256).to_u8())
+    out.push(((v / 65536) % 256).to_u8())
+    out.push(((v / 256) % 256).to_u8())
+    out.push((v % 256).to_u8())
+    out
+}
+
+priv fn be64(v: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let shift: u64 = 56
+    while shift >= 0 {
+        out.push(((v >> shift) % 256).to_u8())
+        if shift == 0 { break }
+        shift = shift - 8
+    }
+    out
+}
+
+/// Adds a UInt16 field (TransactionType rides bag_new; this
+/// serves the other UInt16 fields).
+pub fn bag_u16(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
+    if field_type_of(name) != 1 { return Option<TxBag>.None }
+    bag_add(bag, name, be16(v))
+}
+
+/// Adds a UInt32 field: Sequence, Flags, tags, expirations,
+/// and their kin.
+pub fn bag_u32(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
+    if field_type_of(name) != 2 { return Option<TxBag>.None }
+    bag_add(bag, name, be32(v))
+}
+
+/// Adds a UInt8 field.
+pub fn bag_u8(bag: TxBag, name: str, v: u32) -> Option<TxBag> {
+    if field_type_of(name) != 16 { return Option<TxBag>.None }
+    let raw: Vec<u8> = []
+    raw.push((v % 256).to_u8())
+    bag_add(bag, name, raw)
+}
+
+/// Adds a UInt64 field.
+pub fn bag_u64(bag: TxBag, name: str, v: u64) -> Option<TxBag> {
+    if field_type_of(name) != 3 { return Option<TxBag>.None }
+    bag_add(bag, name, be64(v))
+}
+
+/// Adds an Int32 field through the codec's sign-flipped form.
+pub fn bag_i32(bag: TxBag, name: str, v: i64) -> Option<TxBag> {
+    if field_type_of(name) != 10 { return Option<TxBag>.None }
+    match encode_i32(v) {
+        Option.Some(raw) => bag_add(bag, name, raw),
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// Adds a hash field (Hash128, Hash160, Hash192, Hash256) from
+/// its exact bytes. The fixed length check in bag_add binds
+/// the size to the type.
+pub fn bag_hash(bag: TxBag, name: str, bytes: Vec<u8>) -> Option<TxBag> {
+    let t: u32 = field_type_of(name)
+    if t != 4 && t != 5 && t != 17 && t != 21 { return Option<TxBag>.None }
+    bag_add(bag, name, bytes)
+}
+
+/// Adds a Blob field from its bytes.
+pub fn bag_blob(bag: TxBag, name: str, bytes: Vec<u8>) -> Option<TxBag> {
+    if field_type_of(name) != 7 { return Option<TxBag>.None }
+    bag_add(bag, name, bytes)
+}
+
+/// Adds an AccountID field from its 20 account ID bytes.
+pub fn bag_account(bag: TxBag, name: str, id: Vec<u8>) -> Option<TxBag> {
+    if field_type_of(name) != 8 { return Option<TxBag>.None }
+    if id.len() != 20 { return Option<TxBag>.None }
+    bag_add(bag, name, id)
+}
+
+/// Adds an AccountID field from a classic address. The address
+/// decodes through the package's base58check path. An X-address
+/// refuses here: prepare works in classic form, and the caller
+/// converts first through the address pieces.
+pub fn bag_account_addr(bag: TxBag, name: str, classic: str) -> Option<TxBag> {
+    match base58check_decode(classic) {
+        Option.Some(payload) => {
+            if payload.len() != 21 || payload[0] != 0u8 { return Option<TxBag>.None }
+            let id: Vec<u8> = []
+            for i in 1..21 { id.push(payload[i]) }
+            bag_account(bag, name, id)
+        }
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// The account ID bytes of a classic address, or None.
+pub fn account_id_of(classic: str) -> Option<Vec<u8>> {
+    match base58check_decode(classic) {
+        Option.Some(payload) => {
+            if payload.len() != 21 || payload[0] != 0u8 { return Option<Vec<u8>>.None }
+            let id: Vec<u8> = []
+            for i in 1..21 { id.push(payload[i]) }
+            Option<Vec<u8>>.Some(id)
+        }
+        Option.None => Option<Vec<u8>>.None,
+    }
+}
+
+/// The native amount bytes for a drops count: the positive
+/// marker bit set, the value in the low 62 bits. A count at or
+/// above 2^62 refuses, as the codec has always ruled.
+pub fn native_amount_bytes(drops: u64) -> Option<Vec<u8>> {
+    if drops >= 4611686018427387904 { return Option<Vec<u8>>.None }
+    Option<Vec<u8>>.Some(be64(drops + 4611686018427387904))
+}
+
+/// Adds an Amount field in native drops form.
+pub fn bag_amount_drops(bag: TxBag, name: str, drops: u64) -> Option<TxBag> {
+    if field_type_of(name) != 6 { return Option<TxBag>.None }
+    match native_amount_bytes(drops) {
+        Option.Some(raw) => bag_add(bag, name, raw),
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// Adds an Amount field in IOU form. The value text, the
+/// currency code, and the issuer account ID bytes ride the
+/// amounts piece's serializer.
+pub fn bag_amount_iou(bag: TxBag, name: str, value_text: str, currency_code: str, issuer: Vec<u8>) -> Option<TxBag> {
+    if field_type_of(name) != 6 { return Option<TxBag>.None }
+    match currency_bytes(currency_code) {
+        Option.Some(cur) => {
+            match serialize_iou_amount(value_text, cur, issuer) {
+                Option.Some(raw) => bag_add(bag, name, raw),
+                Option.None => Option<TxBag>.None,
+            }
+        }
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// Adds a Currency field from its code.
+pub fn bag_currency(bag: TxBag, name: str, code: str) -> Option<TxBag> {
+    match currency_bytes(code) {
+        Option.Some(raw) => bag_add(bag, name, raw),
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// Adds a PathSet field from path elements, through the types
+/// piece's serializer.
+pub fn bag_pathset(bag: TxBag, name: str, paths: Vec<Vec<PathElement>>) -> Option<TxBag> {
+    if field_type_of(name) != 18 { return Option<TxBag>.None }
+    match serialize_pathset(paths) {
+        Option.Some(raw) => bag_add(bag, name, raw),
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// Adds a Vector256 field from its 32-byte entries joined.
+pub fn bag_vector256(bag: TxBag, name: str, entries: Vec<Vec<u8>>) -> Option<TxBag> {
+    let raw: Vec<u8> = []
+    for e in entries {
+        if e.len() != 32 { return Option<TxBag>.None }
+        for b in e { raw.push(b) }
+    }
+    bag_add(bag, name, raw)
+}
+
+/// Encodes a field list in canonical order. The sort is by
+/// type code, then field code. Nested values stand already
+/// encoded in each field's raw bytes.
+pub fn encode_fields(fields: Vec<Field>) -> Vec<u8> {
+    let sorted: Vec<Field> = []
+    for f in fields {
+        let next: Vec<Field> = []
+        let placed: bool = false
+        for s in sorted {
+            if !placed && (f.type_code < s.type_code || (f.type_code == s.type_code && f.field_code < s.field_code)) {
+                next.push(f.clone())
+                placed = true
+            }
+            next.push(s.clone())
+        }
+        if !placed { next.push(f.clone()) }
+        sorted = next
+    }
+    reencode_fields(sorted)
+}
+
+/// The object value bytes for a field list: the encoded fields
+/// plus the object end marker.
+pub fn object_bytes(fields: Vec<Field>) -> Vec<u8> {
+    let out: Vec<u8> = encode_fields(fields)
+    out.push(0xe1u8)
+    out
+}
+
+/// Adds an STObject field whose value is the given field list.
+pub fn bag_object(bag: TxBag, name: str, child_fields: Vec<Field>) -> Option<TxBag> {
+    if field_type_of(name) != 14 { return Option<TxBag>.None }
+    bag_add(bag, name, object_bytes(child_fields))
+}
+
+/// The array value bytes for elements that each carry the
+/// named element field. Each element writes its header, its
+/// object bytes, and the array closes with the array end
+/// marker.
+pub fn array_bytes(element_name: str, elements: Vec<Vec<Field>>) -> Option<Vec<u8>> {
+    let t: u32 = field_type_of(element_name)
+    let c: u32 = field_code_of(element_name)
+    if t != 14 { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    for el in elements {
+        let one: Vec<Field> = [Field { type_code: t, field_code: c, raw: object_bytes(el), children: [] }]
+        for b in reencode_fields(one) { out.push(b) }
+    }
+    out.push(0xf1u8)
+    Option<Vec<u8>>.Some(out)
+}
+
+/// Adds an STArray field from its element field lists.
+pub fn bag_array(bag: TxBag, name: str, element_name: str, elements: Vec<Vec<Field>>) -> Option<TxBag> {
+    if field_type_of(name) != 15 { return Option<TxBag>.None }
+    match array_bytes(element_name, elements) {
+        Option.Some(raw) => bag_add(bag, name, raw),
+        Option.None => Option<TxBag>.None,
+    }
+}
+
+/// Serializes the bag to the transaction blob. The bag must
+/// carry a TransactionType and an Account. SigningPubKey and
+/// TxnSignature ride exactly as the bag holds them: prepare
+/// leaves SigningPubKey to the caller, and a prepared
+/// transaction normally carries it empty.
+pub fn bag_serialize(bag: TxBag) -> Option<Vec<u8>> {
+    if !bag_has(bag, "TransactionType") { return Option<Vec<u8>>.None }
+    if !bag_has(bag, "Account") { return Option<Vec<u8>>.None }
+    Option<Vec<u8>>.Some(encode_fields(bag.fields))
+}
+
+/// The signing form of the bag: every field except
+/// TxnSignature, in canonical order.
+pub fn bag_signing_fields(bag: TxBag) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for f in bag.fields {
+        if f.type_code == 7 && f.field_code == 4 { continue }
+        out.push(f.clone())
+    }
+    out
+}
+
+/// The single-signing payload: the STX prefix plus the signing
+/// form. The bag must carry SigningPubKey (empty for an
+/// unsigned preparation, the signer's key for a signing form).
+pub fn bag_signing_payload(bag: TxBag) -> Option<Vec<u8>> {
+    if !bag_has(bag, "SigningPubKey") { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    out.push(0x53u8)
+    out.push(0x54u8)
+    out.push(0x58u8)
+    out.push(0x00u8)
+    for b in encode_fields(bag_signing_fields(bag)) { out.push(b) }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// SHA-512Half of the bag's signing payload: the digest a
+/// single signer signs and the digest Blood Oath binds.
+pub fn bag_signing_hash(bag: TxBag) -> Option<[u8; 32]> {
+    match bag_signing_payload(bag) {
+        Option.Some(payload) => {
+            let digest: [u8; 64] = std.crypto.sha512(payload)
+            let out: [u8; 32] = [0u8; 32]
+            for i in 0..32 { out[i] = digest[i] }
+            Option<[u8; 32]>.Some(out)
+        }
+        Option.None => Option<[u8; 32]>.None,
+    }
+}
+
+/// True when the bag's transaction type is the named type.
+pub fn bag_tx_type_is(bag: TxBag, name: str) -> bool {
+    match bag_get(bag, "TransactionType") {
+        Option.Some(raw) => {
+            if raw.len() != 2 { return false }
+            let code: u32 = raw[0].to_u32() * 256 + raw[1].to_u32()
+            tx_type_name(code) == name
+        }
+        Option.None => false,
+    }
+}
+
+/// The inputs autofill reads from the network. The caller
+/// gathers them through the read frame. Prepare itself touches
+/// no network.
+@derive(Copy)
+pub struct FillInputs {
+    pub sequence: u32
+    pub open_fee_drops: u64
+    pub reserve_inc_drops: u64
+    pub ledger_index: u32
+    pub signers_count: u32
+}
+
+/// Fills the absent fields of a bag under the court's fee
+/// policy. The rules stand in this file's header. The config's
+/// base fee floors the fee, and a zero base fee in the config
+/// refuses the fill. An explicit network ID enters only when
+/// the caller passes one: the XRPL config's network_id field is
+/// a registry label, not a wire value, and autofill never
+/// writes it on its own. The Xahau caller passes 21338 for the
+/// testnet, or the config's wire value when Batch D reads it.
+pub fn autofill(bag: TxBag, cfg: NetworkConfig, inputs: FillInputs, network_id: Option<u32>) -> Option<TxBag> {
+    if cfg.base_fee_drops == 0 { return Option<TxBag>.None }
+    let out: TxBag = bag.clone()
+    if !bag_has(out, "Sequence") {
+        match bag_u32(out, "Sequence", inputs.sequence) {
+            Option.Some(b) => { out = b }
+            Option.None => { return Option<TxBag>.None }
+        }
+    }
+    if !bag_has(out, "Fee") {
+        let is_delete: bool = bag_tx_type_is(out, "AccountDelete")
+        let fee: u64 = if is_delete {
+            inputs.reserve_inc_drops
+        } else {
+            let base: u64 = if inputs.open_fee_drops > cfg.base_fee_drops { inputs.open_fee_drops } else { cfg.base_fee_drops }
+            base * (1 + inputs.signers_count.to_u64())
+        }
+        if fee == 0 { return Option<TxBag>.None }
+        match bag_amount_drops(out, "Fee", fee) {
+            Option.Some(b) => { out = b }
+            Option.None => { return Option<TxBag>.None }
+        }
+    }
+    if !bag_has(out, "LastLedgerSequence") {
+        match bag_u32(out, "LastLedgerSequence", inputs.ledger_index + 20) {
+            Option.Some(b) => { out = b }
+            Option.None => { return Option<TxBag>.None }
+        }
+    }
+    match network_id {
+        Option.Some(nid) => {
+            if !bag_has(out, "NetworkID") {
+                match bag_u32(out, "NetworkID", nid) {
+                    Option.Some(b) => { out = b }
+                    Option.None => { return Option<TxBag>.None }
+                }
+            }
+        }
+        Option.None => {}
+    }
+    Option<TxBag>.Some(out)
+}
+
+/// The multisign signing payload for one signer: the SMT
+/// prefix, the signing form of the bag (SigningPubKey must
+/// stand present and empty), and the signer's account ID
+/// appended. This is the byte string the signer signs.
+pub fn multisign_payload(bag: TxBag, signer_id: Vec<u8>) -> Option<Vec<u8>> {
+    if signer_id.len() != 20 { return Option<Vec<u8>>.None }
+    match bag_get(bag, "SigningPubKey") {
+        Option.Some(spk) => {
+            if spk.len() != 0 { return Option<Vec<u8>>.None }
+        }
+        Option.None => { return Option<Vec<u8>>.None }
+    }
+    let out: Vec<u8> = []
+    out.push(0x53u8)
+    out.push(0x4du8)
+    out.push(0x54u8)
+    out.push(0x00u8)
+    for b in encode_fields(bag_signing_fields(bag)) { out.push(b) }
+    for b in signer_id { out.push(b) }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// One Signer object in field form: Account, SigningPubKey,
+/// TxnSignature.
+pub fn signer_fields(account_id: Vec<u8>, pubkey: Vec<u8>, signature: Vec<u8>) -> Option<Vec<Field>> {
+    if account_id.len() != 20 { return Option<Vec<Field>>.None }
+    let fields: Vec<Field> = []
+    let a: Field = Field { type_code: 8, field_code: 1, raw: account_id.clone(), children: [] }
+    let p: Field = Field { type_code: 7, field_code: 3, raw: pubkey.clone(), children: [] }
+    let s: Field = Field { type_code: 7, field_code: 4, raw: signature.clone(), children: [] }
+    fields.push(a)
+    fields.push(p)
+    fields.push(s)
+    Option<Vec<Field>>.Some(fields)
+}
+
+priv fn account_of_wrapped(children: Vec<Field>) -> Vec<u8> {
+    for g in children {
+        if g.type_code == 8 && g.field_code == 1 { return g.raw.clone() }
+    }
+    []
+}
+
+priv fn signer_account_of(entry: Vec<Field>) -> Option<Vec<u8>> {
+    for f in entry {
+        if f.type_code == 14 {
+            for g in f.children {
+                if g.type_code == 8 && g.field_code == 1 { return Option<Vec<u8>>.Some(g.raw.clone()) }
+            }
+        }
+    }
+    Option<Vec<u8>>.None
+}
+
+priv fn id_less(a: Vec<u8>, b: Vec<u8>) -> bool {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+/// Attaches a Signers array to the bag. The entries arrive as
+/// decoded-form Signer objects (the children form the decoder
+/// produces, or signer_fields wrapped in their Signer object).
+/// Entries sort by account ID. A duplicate signer refuses. A
+/// bag that already carries Signers refuses: combine first,
+/// then attach once.
+pub fn bag_attach_signers(bag: TxBag, entries: Vec<Field>) -> Option<TxBag> {
+    if bag_has(bag, "Signers") { return Option<TxBag>.None }
+    let wrapped: Vec<Vec<Field>> = []
+    for e in entries {
+        let acct: Option<Vec<u8>> = signer_account_of([e.clone()])
+        match acct {
+            Option.Some(_) => {}
+            Option.None => { return Option<TxBag>.None }
+        }
+        wrapped.push(e.children.clone())
+    }
+    let sorted: Vec<Vec<Field>> = []
+    for el in wrapped {
+        let acct: Vec<u8> = account_of_wrapped(el)
+        let next: Vec<Vec<Field>> = []
+        let placed: bool = false
+        for s in sorted {
+            let other: Vec<u8> = account_of_wrapped(s)
+            if acct == other { return Option<TxBag>.None }
+            if !placed && id_less(acct, other) {
+                next.push(el.clone())
+                placed = true
+            }
+            next.push(s.clone())
+        }
+        if !placed { next.push(el.clone()) }
+        sorted = next
+    }
+    bag_array(bag, "Signers", "Signer", sorted)
+}
+
+/// Combines per-signer blobs into the multisigned blob. Each
+/// blob decodes. Each blob's base (every field except Signers)
+/// must re-encode to the same bytes. The base must carry no
+/// TxnSignature and an empty SigningPubKey. Signer entries
+/// merge, duplicates refuse, and the result sorts by account
+/// ID. The combined blob carries the merged Signers and no
+/// master signature: a prepared artifact for submission, built
+/// without any signing inside this function.
+pub fn combine_blobs(blobs: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+    if blobs.len() == 0 { return Option<Vec<u8>>.None }
+    let base_fields: Vec<Field> = []
+    let entries: Vec<Field> = []
+    let first: bool = true
+    for blob in blobs {
+        let fields: Vec<Field> = match decode_blob(blob) {
+            Option.Some(fs) => fs,
+            Option.None => { return Option<Vec<u8>>.None }
+        }
+        let base: Vec<Field> = []
+        let mine: Vec<Field> = []
+        for f in fields {
+            if f.type_code == 15 && f.field_code == 3 {
+                for child in f.children { mine.push(child.clone()) }
+            } else if f.type_code == 7 && f.field_code == 4 {
+                return Option<Vec<u8>>.None
+            } else {
+                base.push(f.clone())
+            }
+        }
+        for f in base {
+            if f.type_code == 7 && f.field_code == 3 && f.raw.len() != 0 {
+                return Option<Vec<u8>>.None
+            }
+        }
+        if first {
+            for f in base { base_fields.push(f.clone()) }
+            first = false
+        } else {
+            if encode_fields(base) != encode_fields(base_fields) { return Option<Vec<u8>>.None }
+        }
+        for m in mine { entries.push(m.clone()) }
+    }
+    let bag: TxBag = TxBag { fields: base_fields }
+    match bag_attach_signers(bag, entries) {
+        Option.Some(with_signers) => bag_serialize(with_signers),
+        Option.None => Option<Vec<u8>>.None,
+    }
+}
+
+/// The payment channel claim signing payload: the CLM prefix,
+/// the channel ID, and the amount in drops as a UInt64. This
+/// is the byte string a claimant signs to authorize a channel
+/// claim off ledger. The payload is data. The signature enters
+/// through the signing pieces, never here.
+pub fn claim_payload(channel_id: Vec<u8>, amount_drops: u64) -> Option<Vec<u8>> {
+    if channel_id.len() != 32 { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    out.push(0x43u8)
+    out.push(0x4cu8)
+    out.push(0x4du8)
+    out.push(0x00u8)
+    for b in channel_id { out.push(b) }
+    for b in be64(amount_drops) { out.push(b) }
+    Option<Vec<u8>>.Some(out)
+}
+
+/// The facts the AccountDelete blocker check reads. The
+/// caller gathers them through the read frame (account_objects
+/// and account_info). The check itself is pure.
+@derive(Copy)
+pub struct DeleteFacts {
+    pub sequence: u32
+    pub ledger_index: u32
+    pub escrows: u64
+    pub paychans: u64
+    pub checks: u64
+    pub nftoken_pages: u64
+    pub trustlines: u64
+}
+
+/// The AccountDelete blockers that stand, named. The rule set
+/// follows the AccountDelete conditions: the account's
+/// sequence must stand at least 256 ledgers behind the current
+/// ledger, and no escrow, payment channel, check, NFToken
+/// page, or trust line may remain. An empty list means the
+/// check names no blocker. The check prepares an answer for a
+/// human or an external signer. It deletes nothing.
+pub fn account_delete_blockers(f: DeleteFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.ledger_index < f.sequence + 256 { out.push("sequence_window") }
+    if f.escrows > 0 { out.push("escrows") }
+    if f.paychans > 0 { out.push("paychans") }
+    if f.checks > 0 { out.push("checks") }
+    if f.nftoken_pages > 0 { out.push("nftoken_pages") }
+    if f.trustlines > 0 { out.push("trustlines") }
+    out
+}

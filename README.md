@@ -414,6 +414,158 @@ a decoded blob returns the input bytes across the whole decode
 corpus, the Vector256 shapes included. A shape outside the
 corpus carries no claim until a fixture covers it.
 
+## Batch C — preparation completion
+
+Batch C completes the prepare half of the pipeline. The new
+module is `prepare.blood`. It builds transactions as a field
+bag, serializes them in canonical order, and derives every
+representation the signing boundary needs. Prepare produces
+unsigned transactions and exact representations for external
+approval. Nothing in this batch signs inside a spell. The
+package signing functions stand where they stood, inside the
+package, under the lab ruling: testnet throwaways only.
+
+### The bag
+
+`bag_new` opens a bag by transaction type name. Typed adders
+fill it: integers by width, hashes at their fixed lengths,
+blobs, accounts by ID or by classic address, amounts in drops
+or IOU form, currencies, path sets, and vector256 lists.
+Composite adders build STObject and STArray values from child
+field lists. The bag refuses what the wire refuses: an unknown
+field name, a duplicate field, a wrong fixed length, a native
+amount at or above 2^62 drops, an STObject value without its
+end marker, an STArray value without its end marker, a path
+set without its closing zero, and a Vector256 whose length is
+not a multiple of 32. AccountID values enter by ID bytes only.
+The bag never derives an account from text without the
+checksum-checked address path.
+
+`bag_serialize` writes the fields in canonical order, type
+code first and field code second, whatever order they entered.
+Serialization requires a TransactionType and an Account.
+
+### Autofill
+
+`autofill` fills Sequence, Fee, and LastLedgerSequence from
+caller-supplied ledger facts and a NetworkConfig. The fee rule
+reads the open ledger fee. A multisigned transaction pays the
+fee multiplied by one plus the signer count. An AccountDelete
+pays the reserve increment instead. LastLedgerSequence stands
+at the current ledger index plus 20. Those three rules match
+the xrpl-py 5.2.0 autofill source line for line. One court
+rule stands on top, and the chapter labels it a court rule:
+the fee floors at the config's base fee, and a config with a
+zero base fee refuses the fill. A field the caller already set
+is never overwritten. NetworkID enters only when the caller
+passes it as an explicit argument. The XRPL testnet config's
+network ID is a registry label, not a wire value. A Xahau
+caller passes 21338 in the open.
+
+### Multisign
+
+`multisign_payload` builds the exact bytes one signer signs:
+the STM prefix, the signing form with TxnSignature removed,
+and the signer's account ID. The signing form requires an
+empty SigningPubKey, as the ledger does. `signer_fields`
+builds one Signer entry. `bag_attach_signers` attaches the
+Signers array in account ID order and refuses a duplicate
+signer. `combine_blobs` merges per-signer blobs: every input
+must decode to the same base transaction, no input may carry
+a TxnSignature, no input may carry a non-empty SigningPubKey,
+and no signer may appear twice. The combination does not
+depend on input order.
+
+Live acceptance stands on the XRPL testnet. Blood built the
+SignerListSet for a throwaway account, signed it, and the
+ledger accepted it (hash
+11B30A05F1486F4A9A6C5C7AC7AA1D01737BA094FE8A176781E4C17A2BAE6988).
+Blood then prepared a payment from that account, produced
+both per-signer payloads and both Ed25519 signatures, and
+combined the blobs. The ledger validated the combination at
+tesSUCCESS (hash
+BDE3576BFB535019F13FB177AD1D205D6CF0511D25730CDC4BAC2F95EBC8945D).
+Python funded the accounts and submitted the Blood blobs.
+Funding is setup, not the artifact under test, and the record
+says so. The run's record stands in
+`crosscheck/multisign_live_record.json`. The three throwaway
+entropies stand in a mode-600 file in the spike records. They
+guard nothing else.
+
+### The full Payment, and the rest of the family
+
+The cross-check proves the full Payment form byte for byte:
+SendMax, DeliverMin, paths in both the computed wire shape and
+the explicit path list form, and memos. One finding stands on
+the record. Neither pinned oracle carries a DeliverMax field.
+In the xrpl-py 5.2.0 definitions and in the
+ripple-binary-codec 2.11.1 definitions, the deliver amount
+rides sfAmount. The exsanguination map named DeliverMax. Both
+oracles agree with each other. The divergence is between the
+map and the definitions, not between Blood and an oracle, and
+this chapter records it rather than papering over it.
+
+The same bag proves TrustSet, the Clawback form of TrustSet,
+AccountSet with its flag and domain fields, SetRegularKey,
+SignerListSet, TicketCreate, DepositPreauth, AccountDelete,
+OfferCreate with the sell flag, and OfferCancel — each byte
+for byte against the oracle. `claim_payload` builds the
+payment-channel claim signing bytes, and the package signature
+over them matches the oracle's. `account_delete_blockers`
+names the conditions that bar an AccountDelete: the 256-ledger
+sequence window, open escrows, open payment channels, open
+checks, NFT pages, and trust lines.
+
+### The verdicts
+
+`blood check` ok. `blood lint` 0 findings. One lint allowance
+stands recorded in `blood-lint.json`: `clone_in_loop` is
+allowed because the signer sort rebuilds an owned vector to
+insert in order, and the copy is the algorithm. `blood test`
+57/57, with 12 tests new in this batch.
+
+The prepare cross-check (`crosscheck/prepare.py`) stands at
+46/46 AGREE. Level 1 covers 13 transaction cases, the
+SignerListSet case, 5 autofill cases, the multisign build,
+both per-signer blobs, the combination in both input orders,
+the claim payload and signature, and 4 blocker cases. Level 2
+stands itemized in the script: a duplicate field, an unknown
+field, an unknown type, an amount at 2^62, a short account, a
+short hash, a bad IOU currency, an AccountDelete fill with a
+zero reserve increment, a bad signer address, a short channel
+ID, a combine over mismatched bases, a duplicate signer, a
+master-signed input to combine, a multisign payload over a
+keyed blob, and a truncated combine input. Each one refuses.
+
+A sampled sweep (`crosscheck/prepare_sweep.py`) adds breadth:
+200 seeded random transactions across Payment, TrustSet, and
+OfferCreate, each checked for oracle agreement and for order
+freedom — 400 sampled checks, 0 failed. Sampled evidence is
+not a proof, and this chapter calls it sampled.
+
+pkg/verify stands in the court's toolkit and this batch did
+not use it. The property surface it would check already stands
+covered by the deterministic oracle corpora at Levels 1 and 2,
+and wiring pkg/verify into this package solely for tests would
+change the shipped package's dependency surface: package.blood
+carries no test-only dependency form. The integration question
+stands recorded for a later batch. Where a property must be
+proved rather than sampled, pkg/verify is the named tool.
+
+Every prior suite re-ran after the fields regeneration and
+stands at its recorded count: decode 188/188 with 5/5
+adversarial refusals, amounts 293/293, types 81/81, keys
+30/30, sign 18/18, secp256k1 40/40, tx-ID 4/4, X-address
+103/103, RIPEMD-160 9/9, codec 15/15, and the xrpl.js fixture
+check at 18/18 encodes, 157/157 rendered lines, 18/18
+re-encodes.
+
+Reliable Transaction Submission binds the next batch, not
+this one: nothing in Batch C submits. The prepare and
+reconcile states stay distinct in the design notes, and an
+unknown outcome will never trigger an automatic replacement
+when submission arrives.
+
 ## Run the checks
 
 - `blood check` and `blood test` at the repo root. Set the secp

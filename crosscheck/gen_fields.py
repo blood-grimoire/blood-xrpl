@@ -186,6 +186,37 @@ def main():
     lines.append('    ""')
     lines.append("}")
     lines.append("")
+    lines.append("/// Batch C: the reverse lookups. Prepare builds fields by")
+    lines.append("/// name, so the definitions must answer name to codes as")
+    lines.append("/// well as codes to name. A name the definitions do not")
+    lines.append("/// carry answers zero, and zero is never a valid type code")
+    lines.append("/// or field code in these tables, so the caller reads the")
+    lines.append("/// zero as a refusal.")
+    lines.append("pub fn field_type_of(name: str) -> u32 {")
+    seen = {}
+    for (tcode, nth), name in sorted(by_key.items()):
+        seen.setdefault(name, (tcode, nth))
+    for name, (tcode, nth) in sorted(seen.items()):
+        lines.append(f'    if name == "{name}" {{ return {tcode} }}')
+    lines.append("    0")
+    lines.append("}")
+    lines.append("")
+    lines.append("pub fn field_code_of(name: str) -> u32 {")
+    for name, (tcode, nth) in sorted(seen.items()):
+        lines.append(f'    if name == "{name}" {{ return {nth} }}')
+    lines.append("    0")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// The UInt16 transaction type code for a type name, or")
+    lines.append("/// zero when the name is unnamed. Zero is a valid code")
+    lines.append("/// (Payment), so the caller pairs this with a name check")
+    lines.append("/// through tx_type_name.")
+    lines.append("pub fn tx_type_code_of(name: str) -> u32 {")
+    for code, name in sorted(tx_by_code.items()):
+        lines.append(f'    if name == "{name}" {{ return {code} }}')
+    lines.append("    0")
+    lines.append("}")
+    lines.append("")
 
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines))

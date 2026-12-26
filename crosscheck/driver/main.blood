@@ -191,6 +191,116 @@ fn parse_u64(s: str) -> u64 {
     n
 }
 
+
+fn fld(name: str, raw: Vec<u8>) -> xrpl.Field {
+    xrpl.Field { type_code: xrpl.field_type_of(name), field_code: xrpl.field_code_of(name), raw: raw.clone(), children: [] }
+}
+
+// Builds a TxBag from positional triples starting at index `at`:
+// the transaction type name stands at args[at], then triples of
+// (field name, kind, value...). Kinds: u (one decimal, dispatched
+// on the field's own type), drops (one decimal), iou (value,
+// currency, issuer classic), acct (classic address), hex (raw
+// bytes for Blob, AccountID, and hash fields), curr (currency
+// code), pathset (raw PathSet bytes as hex), vec (raw Vector256
+// bytes as hex), memo (three hex words, dash for an absent part).
+fn build_bag(args: Vec<str>, at: u64) -> Option<xrpl.TxBag> {
+    let bag: Option<xrpl.TxBag> = xrpl.bag_new(args[at].clone())
+    let memos: Vec<Vec<xrpl.Field>> = []
+    let i: u64 = at + 1
+    while i < args.len() {
+        let name: str = args[i].clone()
+        let kind: str = args[i + 1].clone()
+        if kind == "memo" {
+            let parts: Vec<xrpl.Field> = []
+            let kinds: Vec<str> = ["MemoType", "MemoData", "MemoFormat"]
+            let k: u64 = 0
+            while k < 3 {
+                let word: str = args[i + 2 + k].clone()
+                if word != "-" {
+                    parts.push(fld(kinds[k].clone(), unhex(word)))
+                }
+                k = k + 1
+            }
+            memos.push(parts)
+            i = i + 5
+            continue
+        }
+        let step: u64 = 3
+        let next: Option<xrpl.TxBag> = match bag {
+            Option.None => Option<xrpl.TxBag>.None,
+            Option.Some(b) => {
+                if kind == "u" {
+                    let v: i64 = parse_i64(args[i + 2].clone())
+                    let tc: u32 = xrpl.field_type_of(name)
+                    if tc == 1 { xrpl.bag_u16(b, name, v.to_u32()) }
+                    else if tc == 2 { xrpl.bag_u32(b, name, v.to_u32()) }
+                    else if tc == 3 { xrpl.bag_u64(b, name, v.to_u64()) }
+                    else if tc == 16 { xrpl.bag_u8(b, name, v.to_u32()) }
+                    else if tc == 10 { xrpl.bag_i32(b, name, v) }
+                    else { Option<xrpl.TxBag>.None }
+                } else if kind == "drops" {
+                    xrpl.bag_amount_drops(b, name, parse_u64(args[i + 2].clone()))
+                } else if kind == "iou" {
+                    step = 5
+                    match account_id_of(args[i + 4].clone()) {
+                        Option.Some(issuer) => xrpl.bag_amount_iou(b, name, args[i + 2].clone(), args[i + 3].clone(), issuer),
+                        Option.None => Option<xrpl.TxBag>.None,
+                    }
+                } else if kind == "acct" {
+                    xrpl.bag_account_addr(b, name, args[i + 2].clone())
+                } else if kind == "hex" {
+                    let raw: Vec<u8> = unhex(args[i + 2].clone())
+                    let tc2: u32 = xrpl.field_type_of(name)
+                    if tc2 == 7 { xrpl.bag_blob(b, name, raw) }
+                    else if tc2 == 8 { xrpl.bag_account(b, name, raw) }
+                    else { xrpl.bag_add(b, name, raw) }
+                } else if kind == "curr" {
+                    xrpl.bag_currency(b, name, args[i + 2].clone())
+                } else if kind == "pathset1" {
+                    match account_id_of(args[i + 2].clone()) {
+                        Option.Some(id) => {
+                            let el: xrpl.PathElement = xrpl.PathElement {
+                                type_bits: 1u8,
+                                account: Option<Vec<u8>>.Some(id),
+                                currency: Option<Vec<u8>>.None,
+                                issuer: Option<Vec<u8>>.None,
+                            }
+                            xrpl.bag_pathset(b, name, [[el]])
+                        }
+                        Option.None => Option<xrpl.TxBag>.None,
+                    }
+                } else if kind == "pathset" {
+                    xrpl.bag_add(b, name, unhex(args[i + 2].clone()))
+                } else if kind == "vec" {
+                    xrpl.bag_add(b, name, unhex(args[i + 2].clone()))
+                } else {
+                    Option<xrpl.TxBag>.None
+                }
+            }
+        }
+        bag = next
+        i = i + step
+    }
+    match bag {
+        Option.Some(b) => {
+            if memos.len() > 0 {
+                xrpl.bag_array(b, "Memos", "Memo", memos)
+            } else {
+                Option<xrpl.TxBag>.Some(b)
+            }
+        }
+        Option.None => Option<xrpl.TxBag>.None,
+    }
+}
+
+fn print_bag(bag: Option<xrpl.TxBag>) -> Option<Vec<u8>> {
+    match bag {
+        Option.Some(b) => xrpl.bag_serialize(b),
+        Option.None => Option<Vec<u8>>.None,
+    }
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, secp256k1_sign.SignError } {
     let args = std.os.args()
     let mode = args[0].clone()
@@ -418,6 +528,251 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.I
             i = i + 1
         }
         std.sys.Stdio.write_out("${std.enc.hex_str(xrpl.ripemd160(data))}\n")?
+    } else if mode == "tx" {
+        // tx <TypeName> <triples...>: the prepared unsigned blob.
+        match print_bag(build_bag(args, 1)) {
+            Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "txfill" {
+        // txfill <seq> <openfee> <reserveinc> <ledgeridx> <signers>
+        //        <TypeName> <triples...>
+        let inputs: xrpl.FillInputs = xrpl.FillInputs {
+            sequence: parse_u64(args[1].clone()).to_u32(),
+            open_fee_drops: parse_u64(args[2].clone()),
+            reserve_inc_drops: parse_u64(args[3].clone()),
+            ledger_index: parse_u64(args[4].clone()).to_u32(),
+            signers_count: parse_u64(args[5].clone()).to_u32(),
+        }
+        let filled: Option<xrpl.TxBag> = match build_bag(args, 6) {
+            Option.Some(b) => xrpl.autofill(b, xrpl.xrpl_testnet_config(), inputs, Option<u32>.None),
+            Option.None => Option<xrpl.TxBag>.None,
+        }
+        match print_bag(filled) {
+            Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "txsign" {
+        // txsign <entropy-hex> <TypeName> <triples...>: the bag,
+        // the entropy's key in SigningPubKey, signed, serialized.
+        let entropy = unhex(args[1].clone())
+        let keyed: Option<xrpl.TxBag> = match build_bag(args, 2) {
+            Option.Some(b) => {
+                if xrpl.bag_has(b, "SigningPubKey") { Option<xrpl.TxBag>.Some(b) }
+                else { xrpl.bag_blob(b, "SigningPubKey", xrpl.ed25519_signing_key(entropy)) }
+            }
+            Option.None => Option<xrpl.TxBag>.None,
+        }
+        let signed: Option<Vec<u8>> = match keyed {
+            Option.Some(b) => {
+                match xrpl.bag_signing_payload(b) {
+                    Option.Some(payload) => {
+                        let sig: Vec<u8> = xrpl.ed25519_sign_bytes(entropy, payload)
+                        match xrpl.bag_blob(b, "TxnSignature", sig) {
+                            Option.Some(b2) => xrpl.bag_serialize(b2),
+                            Option.None => Option<Vec<u8>>.None,
+                        }
+                    }
+                    Option.None => Option<Vec<u8>>.None,
+                }
+            }
+            Option.None => Option<Vec<u8>>.None,
+        }
+        match signed {
+            Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "signblob" {
+        // signblob <entropy-hex> <blobhex>: the entropy's key
+        // enters SigningPubKey, the bag signs, TxnSignature
+        // enters, and the signed blob prints.
+        let entropy = unhex(args[1].clone())
+        let blob = unhex(args[2].clone())
+        let out: Option<Vec<u8>> = match xrpl.decode_blob(blob) {
+            Option.Some(fields) => {
+                let bag: xrpl.TxBag = xrpl.TxBag { fields: fields }
+                let keyed: Option<xrpl.TxBag> = if xrpl.bag_has(bag, "SigningPubKey") {
+                    Option<xrpl.TxBag>.Some(bag)
+                } else {
+                    xrpl.bag_blob(bag, "SigningPubKey", xrpl.ed25519_signing_key(entropy))
+                }
+                match keyed {
+                    Option.Some(b) => {
+                        match xrpl.bag_signing_payload(b) {
+                            Option.Some(payload) => {
+                                let sig: Vec<u8> = xrpl.ed25519_sign_bytes(entropy, payload)
+                                match xrpl.bag_blob(b, "TxnSignature", sig) {
+                                    Option.Some(b2) => xrpl.bag_serialize(b2),
+                                    Option.None => Option<Vec<u8>>.None,
+                                }
+                            }
+                            Option.None => Option<Vec<u8>>.None,
+                        }
+                    }
+                    Option.None => Option<Vec<u8>>.None,
+                }
+            }
+            Option.None => Option<Vec<u8>>.None,
+        }
+        match out {
+            Option.Some(blob2) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob2)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "signerlist" {
+        // signerlist <account> <seq> <fee> <quorum> <count>
+        //             (<signer-classic> <weight>)...
+        let entries: Vec<Vec<xrpl.Field>> = []
+        let count: u64 = parse_u64(args[5].clone())
+        let k: u64 = 0
+        while k < count {
+            let signer_acct: str = args[6 + 2 * k].clone()
+            let weight: u32 = parse_u64(args[7 + 2 * k].clone()).to_u32()
+            match account_id_of(signer_acct) {
+                Option.Some(id) => {
+                    let wraw: Vec<u8> = []
+                    wraw.push(((weight / 256) % 256).to_u8())
+                    wraw.push((weight % 256).to_u8())
+                    entries.push([fld("Account", id), xrpl.Field { type_code: 1, field_code: 3, raw: wraw, children: [] }])
+                }
+                Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+            }
+            k = k + 1
+        }
+        if entries.len() == count {
+            let bag: Option<xrpl.TxBag> = xrpl.bag_new("SignerListSet")
+            let built: Option<xrpl.TxBag> = match bag {
+                Option.Some(b0) => {
+                    match xrpl.bag_account_addr(b0, "Account", args[1].clone()) {
+                        Option.Some(b1) => {
+                            match xrpl.bag_u32(b1, "Sequence", parse_u64(args[2].clone()).to_u32()) {
+                                Option.Some(b2) => {
+                                    match xrpl.bag_amount_drops(b2, "Fee", parse_u64(args[3].clone())) {
+                                        Option.Some(b3) => {
+                                            match xrpl.bag_u32(b3, "SignerQuorum", parse_u64(args[4].clone()).to_u32()) {
+                                                Option.Some(b4) => xrpl.bag_array(b4, "SignerEntries", "SignerEntry", entries),
+                                                Option.None => Option<xrpl.TxBag>.None,
+                                            }
+                                        }
+                                        Option.None => Option<xrpl.TxBag>.None,
+                                    }
+                                }
+                                Option.None => Option<xrpl.TxBag>.None,
+                            }
+                        }
+                        Option.None => Option<xrpl.TxBag>.None,
+                    }
+                }
+                Option.None => Option<xrpl.TxBag>.None,
+            }
+            match print_bag(built) {
+                Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
+                Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+            }
+        }
+    } else if mode == "ms-payload" {
+        // ms-payload <blobhex> <signer-classic>
+        let blob = unhex(args[1].clone())
+        let out: Option<Vec<u8>> = match xrpl.decode_blob(blob) {
+            Option.Some(fields) => {
+                match account_id_of(args[2].clone()) {
+                    Option.Some(id) => xrpl.multisign_payload(xrpl.TxBag { fields: fields }, id),
+                    Option.None => Option<Vec<u8>>.None,
+                }
+            }
+            Option.None => Option<Vec<u8>>.None,
+        }
+        match out {
+            Option.Some(payload) => std.sys.Stdio.write_out("PAYLOAD ${std.enc.hex_str(payload)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "ms-sign" {
+        // ms-sign <blobhex> <entropy-hex>: one signer's blob.
+        let blob = unhex(args[1].clone())
+        let entropy = unhex(args[2].clone())
+        let out: Option<Vec<u8>> = match xrpl.decode_blob(blob) {
+            Option.Some(fields) => {
+                let bag: xrpl.TxBag = xrpl.TxBag { fields: fields }
+                let idarr: [u8; 20] = xrpl.ed25519_account_id(entropy)
+                let id: Vec<u8> = []
+                for i in 0..20 { id.push(idarr[i]) }
+                match xrpl.multisign_payload(bag, id) {
+                    Option.Some(payload) => {
+                        let sig: Vec<u8> = xrpl.ed25519_sign_bytes(entropy, payload)
+                        match xrpl.signer_fields(id, xrpl.ed25519_signing_key(entropy), sig) {
+                            Option.Some(inner) => {
+                                let wrapper: xrpl.Field = xrpl.Field {
+                                    type_code: 14, field_code: 16,
+                                    raw: xrpl.object_bytes(inner), children: inner,
+                                }
+                                match xrpl.bag_attach_signers(bag, [wrapper]) {
+                                    Option.Some(b2) => xrpl.bag_serialize(b2),
+                                    Option.None => Option<Vec<u8>>.None,
+                                }
+                            }
+                            Option.None => Option<Vec<u8>>.None,
+                        }
+                    }
+                    Option.None => Option<Vec<u8>>.None,
+                }
+            }
+            Option.None => Option<Vec<u8>>.None,
+        }
+        match out {
+            Option.Some(blob2) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob2)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "ms-combine" {
+        // ms-combine <blobhex> <blobhex> [...]
+        let blobs: Vec<Vec<u8>> = []
+        let i: u64 = 1
+        while i < args.len() {
+            blobs.push(unhex(args[i].clone()))
+            i = i + 1
+        }
+        match xrpl.combine_blobs(blobs) {
+            Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "claim" {
+        // claim <channel-hex> <amount-drops>
+        match xrpl.claim_payload(unhex(args[1].clone()), parse_u64(args[2].clone())) {
+            Option.Some(payload) => std.sys.Stdio.write_out("PAYLOAD ${std.enc.hex_str(payload)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "claim-sign" {
+        // claim-sign <entropy-hex> <channel-hex> <amount-drops>
+        let entropy = unhex(args[1].clone())
+        match xrpl.claim_payload(unhex(args[2].clone()), parse_u64(args[3].clone())) {
+            Option.Some(payload) => std.sys.Stdio.write_out("SIGNATURE ${std.enc.hex_str(xrpl.ed25519_sign_bytes(entropy, payload))}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "signbytes" {
+        // signbytes <entropy-hex> <payload-hex>
+        let entropy = unhex(args[1].clone())
+        std.sys.Stdio.write_out("SIGNATURE ${std.enc.hex_str(xrpl.ed25519_sign_bytes(entropy, unhex(args[2].clone())))}\n")?
+    } else if mode == "blockers" {
+        // blockers <seq> <ledgeridx> <escrows> <paychans> <checks>
+        //          <nftpages> <trustlines>
+        let facts: xrpl.DeleteFacts = xrpl.DeleteFacts {
+            sequence: parse_u64(args[1].clone()).to_u32(),
+            ledger_index: parse_u64(args[2].clone()).to_u32(),
+            escrows: parse_u64(args[3].clone()),
+            paychans: parse_u64(args[4].clone()),
+            checks: parse_u64(args[5].clone()),
+            nftoken_pages: parse_u64(args[6].clone()),
+            trustlines: parse_u64(args[7].clone()),
+        }
+        let names: Vec<str> = xrpl.account_delete_blockers(facts)
+        if names.len() == 0 {
+            std.sys.Stdio.write_out("BLOCKERS none\n")?
+        } else {
+            let joined: str = ""
+            let first: bool = true
+            for n in names {
+                if first { joined = n.clone(); first = false } else { joined = "${joined},${n}" }
+            }
+            std.sys.Stdio.write_out("BLOCKERS ${joined}\n")?
+        }
     } else {
         std.sys.Stdio.write_out("UNKNOWN MODE\n")?
     }

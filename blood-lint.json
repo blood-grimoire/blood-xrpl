@@ -1,0 +1,4 @@
+{
+  "allow": ["clone_in_loop"],
+  "reason": "prepare.blood bag_attach_signers rebuilds an owned vector to insert in sorted order. The elements arrive borrowed, so the rebuild copies each element once. The copy is the algorithm, stated here rather than hidden."
+}

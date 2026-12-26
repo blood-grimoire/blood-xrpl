@@ -93,3 +93,33 @@ priv fn with_signing_key(p: Payment, move spk: Vec<u8>) -> Payment {
         memos: p.memos.clone(),
     }
 }
+
+/// The 64-byte Ed25519 signature over arbitrary bytes, under
+/// the key derived from the entropy. Batch C: the multisign
+/// payload and the payment channel claim payload are byte
+/// strings this package builds in `prepare.blood`, and this is
+/// the wire from those bytes to the primitive. The lab ruling
+/// on this file binds this function whole: throwaway testnet
+/// keys only, no constant-time claim.
+pub fn ed25519_sign_bytes(entropy: [u8], bytes: Vec<u8>) -> Vec<u8> requires entropy.len == 16 {
+    let seed32: [u8; 32] = ed25519_private_from_entropy(entropy)
+    let sig: [u8; 64] = std.crypto.ed25519_sign_slice(seed32, bytes)
+    let out: Vec<u8> = []
+    for i in 0..64 { out.push(sig[i]) }
+    out
+}
+
+/// The signer's account ID for the key the entropy derives:
+/// the 20 bytes a multisign payload names and a Signer entry
+/// carries.
+pub fn ed25519_account_id(entropy: [u8]) -> [u8; 20] requires entropy.len == 16 {
+    let pub: [u8; 32] = ed25519_public_from_entropy(entropy)
+    account_id(ed25519_signing_pubkey(pub))
+}
+
+/// The 33-byte signing public key form for the entropy's key:
+/// the 0xED prefix plus the public key, as a Signer entry and
+/// a SigningPubKey field carry it.
+pub fn ed25519_signing_key(entropy: [u8]) -> Vec<u8> requires entropy.len == 16 {
+    ed25519_signing_pubkey(ed25519_public_from_entropy(entropy))
+}
