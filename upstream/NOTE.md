@@ -1,7 +1,35 @@
 # Upstream note: what this repo would send to anomalyco/blood
 
-Status: prepared only. Nothing in this note has been submitted.
-The court sends nothing upstream without a separate ruling.
+Status: submission attempted 2026-12-25, on Mike's ruling of the same
+day ("Submit both upstream PRs now"). Both deltas stand built,
+validated, and pushed as ready-to-open pull request branches on the
+fork `terramike/blood`. The final step, opening the pull requests on
+`anomalyco/blood`, is blocked: the connector credential can fork,
+push branches, and open pull requests inside terramike's own
+repositories, but GitHub answers its pull-request creation call on
+`anomalyco/blood` with HTTP 404. The branches wait for a human hand
+(or a broader credential) at these compare URLs:
+
+- RIPEMD-160: branch `std-crypto-ripemd160` at commit
+  `ab1e260f4ce4d9ef6064142e8ae79b67bc8a8971`, based on upstream `dev`
+  at `a9d1b3d2cd4162eb693ea637dc5ec530bd9406f1`.
+  https://github.com/anomalyco/blood/compare/dev...terramike:std-crypto-ripemd160
+  Pull request text: `upstream/pr-ripemd160.md`.
+- secp256k1 signing: branch `pkg-secp256k1-signing` at commit
+  `cac270f996e7a6701c562c48380df135a8f44dbf`, same base.
+  https://github.com/anomalyco/blood/compare/dev...terramike:pkg-secp256k1-signing
+  Pull request text: `upstream/pr-secp256k1-signing.md`.
+
+Upstream had not closed either gap itself when checked on 2026-12-25:
+`std/crypto` carries no RIPEMD-160, and `pkg/secp256k1` binds only
+the verify and recovery side.
+
+Validation, with the court's pinned Blood 0.0.23: the RIPEMD-160
+files check clean, lint at 0 findings, and pass 2 of 2 tests covering
+all 9 published vectors. The secp256k1 package, with the delta folded
+into upstream's own files, checks clean, lints at 0 findings, and
+passes 17 of 17 tests (the 14 upstream tests plus 3 new signing
+tests) against a local `libsecp256k1` with the recovery module.
 
 Blood is MIT, copyright Anomaly. The court builds on it under that
 license and prefers to hand fixes back. Two deltas in this repo are
