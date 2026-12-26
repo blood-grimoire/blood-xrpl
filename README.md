@@ -869,6 +869,35 @@ TransactionType or LedgerEntryType code the named profile
 does not assign refuses the whole decode under the profile
 entry points.
 
+### The inspection decode
+
+`decode_blob_inspect_p` (and its un-profiled form
+`decode_blob_inspect`) decodes under a named profile
+without the admission gate. A top-level TransactionType or
+LedgerEntryType code the profile does not assign does not
+refuse the decode on this path. The fields come back for
+classification. Structural faults still refuse: a
+truncated field, a bad wire class, and trailing bytes
+after the object all return None, exactly as the gated
+entry points refuse them.
+
+This surface is judge-facing. A strict judge must see the
+fields of a blob whose type code the profile does not
+assign, because naming that defect is the judge's own
+verdict to give. Blood Ward's strict profile is the first
+such judge. The rule stands plainly: inspection decode
+returns fields for classification; it never makes a blob
+valid, and no serialization or prepare path accepts its
+output as a validated bag. The gated entry points keep
+their refusal unchanged.
+
+The history stands in the Batch D record. Batch D taught
+the gated decode to refuse unknown-type blobs whole, and
+the refusal took Ward's `strict_unknown_type` verdict
+with it. Mike's ruling of 2026-12-25 restored the
+classification: strict judges read through the inspection
+path.
+
 ### The Xahau decode proof
 
 The corpus is seven captured court SetHook transactions

@@ -158,6 +158,47 @@ pub fn decode_blob_p(profile: Profile, bytes: Vec<u8>) -> Option<Vec<Field>> {
     }
 }
 
+/// Decodes a full serialized object for inspection: the
+/// un-profiled form reads under the XRPL profile.
+pub fn decode_blob_inspect(bytes: Vec<u8>) -> Option<Vec<Field>> {
+    decode_blob_inspect_p(Profile.XRPL, bytes)
+}
+
+/// Decodes a full serialized object under a named profile
+/// WITHOUT the profile admission gate. A top-level
+/// TransactionType or LedgerEntryType value naming a code the
+/// profile does not assign does not refuse the decode here.
+/// Structural faults still refuse. A truncated field, a bad
+/// wire class, and trailing bytes after the object all return
+/// None, exactly as the gated entry points refuse them.
+///
+/// This is judge-facing surface. A strict judge must see the
+/// fields of a blob whose type code the profile does not
+/// assign, because naming that defect is the judge's own
+/// verdict to give. Blood Ward's strict profile is the first
+/// such judge. Inspection returns fields for classification
+/// only. It never makes a blob valid. The gated entry points
+/// keep their refusal. No serialization or prepare path
+/// accepts inspection output as a validated bag.
+///
+/// The ruling stands in the Batch D record. Batch D taught
+/// the gated decode to refuse unknown-type blobs whole, and
+/// the refusal took Ward's strict_unknown_type verdict with
+/// it. Mike's ruling of 2026-12-25 restored the
+/// classification: strict judges read through this path.
+pub fn decode_blob_inspect_p(profile: Profile, bytes: Vec<u8>) -> Option<Vec<Field>> {
+    match parse_fields(profile, bytes, 0, false) {
+        Option.Some((fields, pos)) => {
+            if pos == bytes.len() {
+                Option<Vec<Field>>.Some(fields)
+            } else {
+                Option<Vec<Field>>.None
+            }
+        }
+        Option.None => Option<Vec<Field>>.None
+    }
+}
+
 priv fn profile_admits(profile: Profile, fields: Vec<Field>) -> bool {
     for f in fields {
         if f.type_code == 1 && f.field_code == 2 {

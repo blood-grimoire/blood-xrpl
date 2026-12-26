@@ -253,3 +253,79 @@ test "the profile value names the interpretation" {
     assert !field_is_signing_p(Profile.Xahau, 7, 4)
     assert field_is_signing_p(Profile.XRPL, 7, 11)
 }
+
+test "inspection decode returns fields the gated decode refuses" {
+    // TransactionType 999 stands unassigned in both profiles.
+    // The gated entry points refuse the blob whole under both
+    // profiles. Inspection returns its fields under both
+    // profiles, so a strict judge can classify the blob.
+    let unknown: str = "1203e7"
+    match decode_blob_inspect_p(Profile.XRPL, d_bytes(unknown)) {
+        Option.Some(fields) => {
+            assert fields.len() == 1
+            match find_field(fields, 1, 2) {
+                Option.Some(f) => {
+                    match field_u16(f) {
+                        Option.Some(v) => assert v == 999,
+                        Option.None => assert false,
+                    }
+                }
+                Option.None => assert false,
+            }
+        }
+        Option.None => assert false,
+    }
+    match decode_blob_inspect_p(Profile.Xahau, d_bytes(unknown)) {
+        Option.Some(fields) => assert fields.len() == 1,
+        Option.None => assert false,
+    }
+    match decode_blob_inspect(d_bytes(unknown)) {
+        Option.Some(fields) => assert fields.len() == 1,
+        Option.None => assert false,
+    }
+    match decode_blob_p(Profile.XRPL, d_bytes(unknown)) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    match decode_blob_p(Profile.Xahau, d_bytes(unknown)) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    match decode_blob(d_bytes(unknown)) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // The full Ward shape: a payment body under type 999.
+    // Inspection returns all eight fields. The gate refuses.
+    let ward_blob: str = "1203e7228000000024000c16d66140000000000f424068400000000000000a73008114a8683dc013f856accdd629e0730e9fbb707d0d1b8314629ccc144ac8464561f11d8870a57dc376a0d191"
+    match decode_blob_inspect(d_bytes(ward_blob)) {
+        Option.Some(fields) => {
+            assert fields.len() == 8
+            assert std.enc.hex_str(reencode_fields(fields)) == ward_blob
+        }
+        Option.None => assert false,
+    }
+    match decode_blob(d_bytes(ward_blob)) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // A code assigned in one profile only: SetHook (22) under
+    // XRPL. The XRPL gate refuses the blob. XRPL inspection
+    // returns the field for classification.
+    match decode_blob_inspect_p(Profile.XRPL, d_bytes("120016")) {
+        Option.Some(fields) => assert fields.len() == 1,
+        Option.None => assert false,
+    }
+    // Inspection is not a validity bypass. Structural faults
+    // refuse on the inspection path too.
+    match decode_blob_inspect(d_bytes("1203e72280")) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    let trailing: Vec<u8> = d_bytes(unknown)
+    trailing.push(0x00u8)
+    match decode_blob_inspect(trailing) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+}
