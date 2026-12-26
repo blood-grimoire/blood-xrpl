@@ -24,6 +24,31 @@ Upstream had not closed either gap itself when checked on 2026-12-25:
 `std/crypto` carries no RIPEMD-160, and `pkg/secp256k1` binds only
 the verify and recovery side.
 
+## Addendum, 2026-12-25 evening — why the pull requests cannot open
+
+A browser submission attempt on the evening of 2026-12-25 established
+the reason the pull requests cannot be opened from this side.
+`anomalyco/blood` has limited pull-request creation to repository
+collaborators. The repository states the rule in its own words: "An
+owner of this repository has limited the ability to open a pull
+request to users that are collaborators on this repository."
+Terramike is not a collaborator. The earlier HTTP 404 from the API
+carries the same meaning.
+
+Both compare pages were verified in a browser signed in as terramike:
+
+- Branch `std-crypto-ripemd160`: 1 commit, 3 files. The page reads
+  "Able to merge".
+- Branch `pkg-secp256k1-signing`: 1 commit, 5 files. The page reads
+  "Able to merge".
+
+The deltas stand ready on the fork. Opening the pull requests now
+requires one of three things. An upstream owner grants collaborator
+access. An upstream owner lifts the restriction. Or Mike chooses
+another route: an issue, or a direct word to the maintainers. No
+further submission step stands open to the court until one of those
+things happens.
+
 Validation, with the court's pinned Blood 0.0.23: the RIPEMD-160
 files check clean, lint at 0 findings, and pass 2 of 2 tests covering
 all 9 published vectors. The secp256k1 package, with the delta folded
