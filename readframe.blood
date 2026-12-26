@@ -39,11 +39,10 @@ namespace xrpl;
 /// NetworkID field on networks that use one. The XRPL testnet
 /// reports network_id 1 in server_info. Xahau testnet uses 21338.
 ///
-/// The Xahau reserve and fee fields stand at zero on purpose.
-/// Zero means: not yet read from the network. Batch D fills them
-/// from the Xahau node's own read-backs when the definitions
-/// delta lands. A zero in this struct is a confession, not a
-/// default.
+/// Batch D.1 filled the Xahau reserve and fee fields from the
+/// Xahau node's own read-backs (recon section 6). The values
+/// stand in the Xahau constructor itself; no XRPL config value
+/// is inherited, even where the numbers happen to agree today.
 pub struct NetworkConfig {
     pub name: str,
     pub network_id: u64,
@@ -69,17 +68,21 @@ pub fn xrpl_testnet_config() -> NetworkConfig {
     }
 }
 
-/// The Xahau testnet configuration. The network ID stands
-/// confirmed by the map (Batch D). The reserve and fee fields
-/// stand at zero until Batch D reads them from the network.
+/// The Xahau testnet configuration. The network ID is 21338.
+/// The reserve and fee figures come from the Xahau testnet
+/// node's own server_info read-back of 2026-12-26 04:06 UTC
+/// (recon section 6): reserve_base_xrp 1, reserve_inc_xrp 0.2,
+/// base_fee_xrp 0.00001, read as XAH values and carried here in
+/// drops. They are read from this config only, never inherited
+/// from the XRPL config.
 pub fn xahau_testnet_config() -> NetworkConfig {
     NetworkConfig {
         name: "xahau-testnet",
         network_id: 21338,
         xaddress_version: 1179,
-        reserve_base_drops: 0,
-        reserve_increment_drops: 0,
-        base_fee_drops: 0,
+        reserve_base_drops: 1000000,
+        reserve_increment_drops: 200000,
+        base_fee_drops: 10,
         node: "",
     }
 }

@@ -12,11 +12,12 @@ test "the xrpl testnet config carries the network's own numbers" {
     assert c.base_fee_drops == 10
 }
 
-test "the xahau testnet config confesses its unread fields" {
+test "the xahau testnet config carries its own read-back figures" {
     let c = xahau_testnet_config()
     assert c.network_id == 21338
-    assert c.reserve_base_drops == 0
-    assert c.base_fee_drops == 0
+    assert c.reserve_base_drops == 1000000
+    assert c.reserve_increment_drops == 200000
+    assert c.base_fee_drops == 10
 }
 
 test "a one-page walk ends on the missing marker" {

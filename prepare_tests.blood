@@ -193,12 +193,21 @@ test "autofill multisign fee multiplies by one plus the signer count" {
 }
 
 test "autofill refuses a config with no base fee read" {
+    // A hand-built config with a zero base fee stands in for an
+    // unread network. The Xahau testnet config carried the zeros
+    // until Batch D.1 filled it from the node's read-back, so it
+    // no longer serves as this test's fixture.
+    let unread: NetworkConfig = NetworkConfig {
+        name: "unread", network_id: 0, xaddress_version: 0,
+        reserve_base_drops: 0, reserve_increment_drops: 0,
+        base_fee_drops: 0, node: "",
+    }
     let b: TxBag = must_bag(bag_new("Payment"))
     let inputs: FillInputs = FillInputs {
         sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
         ledger_index: 10, signers_count: 0,
     }
-    match autofill(b, xahau_testnet_config(), inputs, Option<u32>.None) {
+    match autofill(b, unread, inputs, Option<u32>.None) {
         Option.Some(_) => assert false
         Option.None => assert true
     }
