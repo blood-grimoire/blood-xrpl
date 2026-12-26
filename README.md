@@ -793,6 +793,125 @@ decode 188/188 with 5/5 adversarial refusals, amounts
 regression baseline. Batch D's Xahau delta must not regress
 it.
 
+## Batch D.1 — Xahau definitions as a protocol profile
+
+Batch D.1 lands the Xahau definitions as a second protocol
+profile beside the XRPL profile. It covers migration stages
+1 to 3 of the Batch D reconnaissance. Decode speaks both
+profiles. No prepare path accepts the Xahau profile yet;
+that is Batch D.2. The signing boundary does not move.
+
+### The manifest and the pins
+
+The generator (`crosscheck/gen_fields.py`) now consumes a
+manifest (`crosscheck/manifest.json`). Each profile is a
+manifest entry naming its source file, source repo, source
+revision, expected file SHA-256, and expected embedded
+definitions hash. The generator verifies both digests for
+every profile before it writes any output and refuses with
+a non-zero exit on any mismatch, for either profile.
+
+The XRPL entry pins the xrpl-py 5.2.0 definitions: file
+SHA-256 `dbd5c60a3b0fffa6c88a71414c5a0e8225192c90161886fe552
+d70f17e8cf2ff`, embedded hash `0F89957938A9185335A2ACD799ED
+DF3965F349E2E482A0CDD97094A1E4DB9FE7`. Stage 1 proof: the
+regenerated `fields.blood` is byte-identical to the frozen
+file, SHA-256 `f69a825ed9d4782818b3be19ac32187558e2c52fb03
+a505efcef43b8ae58ed05` before and after regeneration.
+
+The Xahau entry pins the Xahau definitions at
+`crosscheck/definitions-xahau.json`: repo `Xahau/xahau.js`,
+branch `main-xahau`, revision `5b8e3904aaa69e0b115fc7a4f120
+7f67bc94f5b7`, file SHA-256 `7134778d8fc8022cd3d67a284f820
+f0a420d4129cb44a4e6aee61015b545243d`, embedded hash
+`AA69AADBA31B840D428278BD98D5EE663F05659AE7E62B713A53471E4
+2476C9`. Open question Q1 stands: the pin names the
+main-xahau head definitions, not the `xahau@4.3.0` /
+`xahau-binary-codec@2.3.1` release definitions. The pin
+changes only on a recorded ruling, never silently.
+
+### The Xahau module
+
+The generator emits `fields_xahau.blood` beside
+`fields.blood`, with the same table shapes under the
+`_xahau` function suffix and its source identity as
+constants in the file. The module holds 338 field names,
+29 types, 76 transaction types, and 37 ledger entry types,
+with 0 collisions. The definitions file itself counts 350
+field entries, 29 types, 77 transaction types, and 38
+ledger entry types; the tables drop the non-serialized
+entries and the `Invalid` entries at code -1, the same rule
+the XRPL module follows. The generated signing-field table
+is `field_is_signing_xahau`.
+
+Every type the Xahau definitions name stands in the shared
+wire table, so no type stopped the generator. The class-8
+types (named, refused on the wire) in this profile are
+Done, Issue, LedgerEntry, Metadata, NotPresent, Number,
+Transaction, Unknown, Validation, and XChainBridge. The
+Xahau definitions lack Int32 and Int64, and no Xahau field
+references either, so the Xahau wire table emits no entry
+for them.
+
+### The profile value
+
+`Profile` in `decode.blood` is an immutable enum value with
+two variants, XRPL and Xahau. The decode entry points take
+it as an argument: `decode_blob_p`, `reencode_fields_p`,
+`render_fields_p`, and `field_is_signing_p` dispatch into
+the named profile's generated tables for field names and
+codes, transaction type codes, ledger entry types, the
+VLEN set, and signing-field classification. No mutable
+global profile exists anywhere in the package. The
+un-profiled entry points delegate with the XRPL profile,
+so existing callers keep their behavior. A top-level
+TransactionType or LedgerEntryType code the named profile
+does not assign refuses the whole decode under the profile
+entry points.
+
+### The Xahau decode proof
+
+The corpus is seven captured court SetHook transactions
+from Xahau testnet, held at `crosscheck/fixtures-xahau/`
+with `PROVENANCE.md` recording the source node, capture
+date, ledgers, and hashes. `crosscheck/xahau_decode.py`
+drives them through the built driver. Under the Xahau
+profile, 42/42 checks agree across the 7 blobs: each
+decodes as TransactionType SetHook (code 22) with its Hooks
+array, Hook objects, and CreateCode, and re-encodes
+byte-identical to the captured blob. HookParameters,
+HookOn, and HookNamespace lines stand present where the
+installs carry them: all three in five blobs, HookOn and
+HookNamespace in the S3 and S4 installs. Under the XRPL
+profile, 7/7 blobs refuse whole: code 22 stands unassigned
+in the XRPL definitions, so the refusal comes from the
+profile, not from a blocklist.
+
+### The Xahau network config
+
+`xahau_testnet_config()` now carries the figures from the
+Xahau testnet node's own server_info read-back (recon
+section 6): reserve_base_drops 1000000,
+reserve_increment_drops 200000, base_fee_drops 10,
+network_id 21338. The constructor's node field stands as
+it was. The values stand in the Xahau constructor only;
+no XRPL config value is inherited, even where the numbers
+agree today.
+
+### The stage boundary and the verdicts
+
+After D.1, decode speaks both profiles. No prepare path
+accepts the Xahau profile yet: prepare, autofill, and the
+signing glue remain XRPL-only until D.2. The SetHook
+SH-01 to SH-20 evidence package is also D.2 work.
+
+`blood check` ok. `blood lint` 0 findings, the one
+recorded `clone_in_loop` allowance unchanged. `blood test`
+76/76; the count stood at 75 before the batch, and the
+batch adds one profile test. Every cross-check suite
+stands at or above its `BASELINE.md` count, and the new
+Xahau decode suite stands at 42/42 with 7/7 XRPL refusals.
+
 ## Run the checks
 
 - `blood check` and `blood test` at the repo root. Set the secp

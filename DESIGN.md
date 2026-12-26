@@ -19,9 +19,11 @@ the struct necessary, not decorative.
 `reserve_increment_drops`, `base_fee_drops`, `node`. Two
 constructors stand: `xrpl_testnet_config()` with the testnet's
 own published parameters, and `xahau_testnet_config()` with its
-network ID confirmed and its reserve and fee fields at zero.
-Zero means not yet read from the network. Batch D fills them
-from the Xahau node's own read-backs.
+network ID confirmed. Batch D.1 filled the Xahau reserve and
+fee fields from the Xahau node's own read-backs (reserve base
+1000000 drops, reserve increment 200000 drops, base fee 10
+drops, network ID 21338). The values stand in the Xahau
+constructor only; no XRPL value is inherited.
 
 **The Batch C consequence.** Autofill, when Batch C builds it,
 takes a `NetworkConfig` as an argument. The fee cushion policy
@@ -111,3 +113,14 @@ reports added, removed, and changed entries, so the Batch D
 Xahau delta arrives as a diff and a regeneration, not a
 rewrite. A type a definitions source names but the wire table
 does not stops the generator loudly.
+
+Batch D.1 grew the generator again: it now consumes a manifest
+(`crosscheck/manifest.json`) of protocol profiles, verifies
+each profile's file SHA-256 and embedded definitions hash
+before writing anything, and refuses on any mismatch. It emits
+one module per profile: `fields.blood` for XRPL (byte-identical
+to the frozen file) and `fields_xahau.blood` for Xahau, each
+carrying its source identity. The profile is an explicit
+immutable value (`Profile` in `decode.blood`), never a mutable
+global, and the decode entry points dispatch on it. Prepare
+accepts no Xahau profile yet; that is Batch D.2.
