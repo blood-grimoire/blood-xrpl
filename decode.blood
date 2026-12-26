@@ -39,7 +39,22 @@
 /// divergence on that field stands closed, and a ledger entry
 /// fixture in the decode corpus proves the closure.
 ///
-/// Tests: `decode_tests.blood`, plus `crosscheck/decode.py`.
+/// Batch D.1: the decoder speaks two protocol profiles. The
+/// profile is an explicit immutable value (`Profile`) that the
+/// caller names at the decode entry points; it dispatches field
+/// names and codes, transaction type codes, ledger entry types,
+/// the VLEN set, and signing-field classification into the
+/// per-profile generated tables (`fields.blood` for XRPL,
+/// `fields_xahau.blood` for Xahau). No mutable global profile
+/// exists. The un-profiled entry points delegate with the XRPL
+/// profile, so existing callers keep their behavior. A blob whose
+/// TransactionType (or LedgerEntryType) code the named profile
+/// does not assign refuses whole under the profile entry points:
+/// a SetHook blob (type 22) refuses under XRPL by construction.
+/// No prepare path accepts the Xahau profile yet; that is D.2.
+///
+/// Tests: `decode_tests.blood`, plus `crosscheck/decode.py` and
+/// `crosscheck/xahau_decode.py`.
 namespace xrpl;
 
 /// One decoded field. `raw` holds the value bytes exactly as they
@@ -54,12 +69,86 @@ pub struct Field {
     pub children: Vec<Field>
 }
 
+/// A protocol profile: an immutable value the caller names
+/// wherever network-specific interpretation occurs. It selects
+/// which generated definitions tables interpret the bytes. It is
+/// never stored in a global and never changes inside a decode.
+@derive(Copy)
+pub enum Profile { XRPL, Xahau }
+
+priv fn p_field_name(profile: Profile, type_code: u32, field_code: u32) -> str {
+    match profile {
+        Profile.XRPL => field_name(type_code, field_code),
+        Profile.Xahau => field_name_xahau(type_code, field_code),
+    }
+}
+
+priv fn p_type_name(profile: Profile, code: u32) -> str {
+    match profile {
+        Profile.XRPL => type_name(code),
+        Profile.Xahau => type_name_xahau(code),
+    }
+}
+
+priv fn p_type_wire_class(profile: Profile, code: u32) -> u32 {
+    match profile {
+        Profile.XRPL => type_wire_class(code),
+        Profile.Xahau => type_wire_class_xahau(code),
+    }
+}
+
+priv fn p_type_is_vlen(profile: Profile, code: u32) -> bool {
+    match profile {
+        Profile.XRPL => type_is_vlen(code),
+        Profile.Xahau => type_is_vlen_xahau(code),
+    }
+}
+
+priv fn p_type_fixed_len(profile: Profile, code: u32) -> u64 {
+    match profile {
+        Profile.XRPL => type_fixed_len(code),
+        Profile.Xahau => type_fixed_len_xahau(code),
+    }
+}
+
+priv fn p_tx_type_name(profile: Profile, code: u32) -> str {
+    match profile {
+        Profile.XRPL => tx_type_name(code),
+        Profile.Xahau => tx_type_name_xahau(code),
+    }
+}
+
+priv fn p_ledger_entry_name(profile: Profile, code: u32) -> str {
+    match profile {
+        Profile.XRPL => ledger_entry_name(code),
+        Profile.Xahau => ledger_entry_name_xahau(code),
+    }
+}
+
+/// The signing-field classification under a named profile: the
+/// generated `field_is_signing` table of that profile answers.
+pub fn field_is_signing_p(profile: Profile, type_code: u32, field_code: u32) -> bool {
+    match profile {
+        Profile.XRPL => field_is_signing(type_code, field_code),
+        Profile.Xahau => field_is_signing_xahau(type_code, field_code),
+    }
+}
+
 /// Decodes a full serialized object: a transaction blob or any
 /// field stream with no end marker. Returns None on any fault.
 pub fn decode_blob(bytes: Vec<u8>) -> Option<Vec<Field>> {
-    match parse_fields(bytes, 0, false) {
+    decode_blob_p(Profile.XRPL, bytes)
+}
+
+/// Decodes a full serialized object under a named profile.
+/// Returns None on any fault, and also when a top-level
+/// TransactionType or LedgerEntryType value names a code the
+/// profile does not assign: interpretation is profile data, and
+/// an unassigned code has no meaning under that profile.
+pub fn decode_blob_p(profile: Profile, bytes: Vec<u8>) -> Option<Vec<Field>> {
+    match parse_fields(profile, bytes, 0, false) {
         Option.Some((fields, pos)) => {
-            if pos == bytes.len() {
+            if pos == bytes.len() && profile_admits(profile, fields) {
                 Option<Vec<Field>>.Some(fields)
             } else {
                 Option<Vec<Field>>.None
@@ -67,6 +156,28 @@ pub fn decode_blob(bytes: Vec<u8>) -> Option<Vec<Field>> {
         }
         Option.None => Option<Vec<Field>>.None
     }
+}
+
+priv fn profile_admits(profile: Profile, fields: Vec<Field>) -> bool {
+    for f in fields {
+        if f.type_code == 1 && f.field_code == 2 {
+            match field_u16(f) {
+                Option.Some(v) => {
+                    if p_tx_type_name(profile, v).len() == 0 { return false }
+                }
+                Option.None => return false,
+            }
+        }
+        if f.type_code == 1 && f.field_code == 1 {
+            match field_u16(f) {
+                Option.Some(v) => {
+                    if p_ledger_entry_name(profile, v).len() == 0 { return false }
+                }
+                Option.None => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Rebuilds the wire bytes of decoded fields: each field's header
@@ -81,10 +192,16 @@ pub fn decode_blob(bytes: Vec<u8>) -> Option<Vec<Field>> {
 /// (BG-02) found the defect by reading. The hand list is gone;
 /// the definitions answer now.
 pub fn reencode_fields(fields: Vec<Field>) -> Vec<u8> {
+    reencode_fields_p(Profile.XRPL, fields)
+}
+
+/// Rebuilds the wire bytes of decoded fields under a named
+/// profile. The VLEN set is the profile's own.
+pub fn reencode_fields_p(profile: Profile, fields: Vec<Field>) -> Vec<u8> {
     let out: Vec<u8> = []
     for f in fields {
         write_field_header(mut out, f.type_code, f.field_code)
-        if type_is_vlen(f.type_code) {
+        if p_type_is_vlen(profile, f.type_code) {
             write_vlen_prefix(mut out, f.raw.len())
         }
         for b in f.raw { out.push(b) }
@@ -156,44 +273,51 @@ pub fn field_account(f: Field) -> Option<str> {
 /// Renders decoded fields as canonical lines, one per field,
 /// children after their parent in wire order.
 pub fn render_fields(fields: Vec<Field>) -> str {
+    render_fields_p(Profile.XRPL, fields)
+}
+
+/// Renders decoded fields under a named profile: field names,
+/// type names, transaction type names, and ledger entry type
+/// names all come from the profile's tables.
+pub fn render_fields_p(profile: Profile, fields: Vec<Field>) -> str {
     let lines: Vec<str> = []
-    render_into(mut lines, fields, "")
+    render_into(profile, mut lines, fields, "")
     join_lines(lines)
 }
 
-priv fn render_into(mut lines: Vec<str>, fields: Vec<Field>, prefix: str) {
+priv fn render_into(profile: Profile, mut lines: Vec<str>, fields: Vec<Field>, prefix: str) {
     for f in fields {
-        let name: str = field_name(f.type_code, f.field_code)
+        let name: str = p_field_name(profile, f.type_code, f.field_code)
         let label: str = if name.len() > 0 { name } else { "T${f.type_code}F${f.field_code}" }
         let path: str = if prefix.len() > 0 { "${prefix}.${label}" } else { label }
-        lines.push("${path} ${render_type_name(f.type_code)} ${render_value(f, label)}")
+        lines.push("${path} ${render_type_name(profile, f.type_code)} ${render_value(profile, f, label)}")
         if f.type_code == 14 {
-            render_into(mut lines, f.children, path)
+            render_into(profile, mut lines, f.children, path)
         }
         if f.type_code == 15 {
             let i: u64 = 0
             for el in f.children {
-                let el_name: str = field_name(el.type_code, el.field_code)
+                let el_name: str = p_field_name(profile, el.type_code, el.field_code)
                 let el_label: str = if el_name.len() > 0 { el_name } else { "T${el.type_code}F${el.field_code}" }
                 let el_path: str = "${path}[${i}].${el_label}"
-                lines.push("${el_path} ${render_type_name(el.type_code)} ${render_value(el, el_label)}")
-                render_into(mut lines, el.children, el_path)
+                lines.push("${el_path} ${render_type_name(profile, el.type_code)} ${render_value(profile, el, el_label)}")
+                render_into(profile, mut lines, el.children, el_path)
                 i = i + 1
             }
         }
     }
 }
 
-priv fn render_value(f: Field, label: str) -> str {
+priv fn render_value(profile: Profile, f: Field, label: str) -> str {
     if f.type_code == 1 {
         match field_u16(f) {
             Option.Some(v) => {
                 if label == "TransactionType" {
-                    let name: str = tx_type_name(v)
+                    let name: str = p_tx_type_name(profile, v)
                     if name.len() > 0 { return name }
                 }
                 if label == "LedgerEntryType" {
-                    let name: str = ledger_entry_name(v)
+                    let name: str = p_ledger_entry_name(profile, v)
                     if name.len() > 0 { return name }
                 }
                 "${v}"
@@ -333,7 +457,7 @@ priv fn push_str(mut out: Vec<u8>, s: str) {
 /// Parses fields from `pos`. In nested mode the parse stops after
 /// consuming an object end marker (0xE1) and fails if the bytes end
 /// first. At top level the parse stops at the end of the bytes.
-priv fn parse_fields(bytes: Vec<u8>, pos: u64, nested: bool) -> Option<(Vec<Field>, u64)> {
+priv fn parse_fields(profile: Profile, bytes: Vec<u8>, pos: u64, nested: bool) -> Option<(Vec<Field>, u64)> {
     let fields: Vec<Field> = []
     let p: u64 = pos
     loop {
@@ -346,7 +470,7 @@ priv fn parse_fields(bytes: Vec<u8>, pos: u64, nested: bool) -> Option<(Vec<Fiel
         if nested && bytes[p] == 0xe1u8 {
             return Option<(Vec<Field>, u64)>.Some((fields, p + 1))
         }
-        match parse_field(bytes, p) {
+        match parse_field(profile, bytes, p) {
             Option.Some((f, next)) => {
                 fields.push(f)
                 p = next
@@ -356,10 +480,10 @@ priv fn parse_fields(bytes: Vec<u8>, pos: u64, nested: bool) -> Option<(Vec<Fiel
     }
 }
 
-priv fn parse_field(bytes: Vec<u8>, pos: u64) -> Option<(Field, u64)> {
+priv fn parse_field(profile: Profile, bytes: Vec<u8>, pos: u64) -> Option<(Field, u64)> {
     match read_header(bytes, pos) {
         Option.Some((type_code, field_code, after_header)) => {
-            match read_value(bytes, after_header, type_code) {
+            match read_value(profile, bytes, after_header, type_code) {
                 Option.Some((raw, children, next)) => {
                     Option<(Field, u64)>.Some((Field {
                         type_code: type_code, field_code: field_code,
@@ -384,9 +508,9 @@ priv fn parse_field(bytes: Vec<u8>, pos: u64) -> Option<(Field, u64)> {
 /// amount, object, array, path set, vector. A type code whose class
 /// the tables do not give (0, unknown to the definitions) or give
 /// as refused (8) fails the whole decode, as before.
-priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>, Vec<Field>, u64)> {
-    let class: u32 = type_wire_class(type_code)
-    if class == 1 { return take_fixed(bytes, pos, type_fixed_len(type_code)) }
+priv fn read_value(profile: Profile, bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>, Vec<Field>, u64)> {
+    let class: u32 = p_type_wire_class(profile, type_code)
+    if class == 1 { return take_fixed(bytes, pos, p_type_fixed_len(profile, type_code)) }
     if class == 3 {
         // Amount: the form rides the first byte, as in read_amount.
         match read_amount(bytes, pos) {
@@ -422,7 +546,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
             Option.None => Option<(Vec<u8>, Vec<Field>, u64)>.None,
         }
     } else if class == 4 {
-        match parse_fields(bytes, pos, true) {
+        match parse_fields(profile, bytes, pos, true) {
             Option.Some((children, next)) => {
                 Option<(Vec<u8>, Vec<Field>, u64)>.Some(
                     (slice_bytes(bytes, pos, next), children, next))
@@ -438,7 +562,7 @@ priv fn read_value(bytes: Vec<u8>, pos: u64, type_code: u32) -> Option<(Vec<u8>,
                 return Option<(Vec<u8>, Vec<Field>, u64)>.Some(
                     (slice_bytes(bytes, pos, p + 1), children, p + 1))
             }
-            match parse_field(bytes, p) {
+            match parse_field(profile, bytes, p) {
                 Option.Some((f, next)) => {
                     if f.type_code != 14 { return Option<(Vec<u8>, Vec<Field>, u64)>.None }
                     children.push(f)
@@ -589,7 +713,7 @@ priv fn write_field_header(mut out: Vec<u8>, type_code: u32, field_code: u32) {
 /// the definitions do not name renders as T<code>; such a field can
 /// only reach the renderer through a hand-built Field value, since
 /// the wire walk refuses unnamed type codes.
-priv fn render_type_name(code: u32) -> str {
-    let name: str = type_name(code)
+priv fn render_type_name(profile: Profile, code: u32) -> str {
+    let name: str = p_type_name(profile, code)
     if name.len() > 0 { name } else { "T${code}" }
 }

@@ -457,6 +457,19 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.I
             }
             Option.None => std.sys.Stdio.write_out("REFUSED\n")?
         }
+    } else if mode == "decode-p" {
+        // decode-p <xrpl|xahau> <blobhex>: the profile decode.
+        // Rendered field lines, then the re-encoded bytes under
+        // the same profile, or REFUSED.
+        let profile: xrpl.Profile = if args[1].clone() == "xahau" { xrpl.Profile.Xahau } else { xrpl.Profile.XRPL }
+        let blob = unhex(args[2].clone())
+        match xrpl.decode_blob_p(profile, blob) {
+            Option.Some(fields) => {
+                std.sys.Stdio.write_out("${xrpl.render_fields_p(profile, fields)}\n")?
+                std.sys.Stdio.write_out("REENC ${std.enc.hex_str(xrpl.reencode_fields_p(profile, fields))}\n")?
+            }
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
     } else if mode == "txid" {
         // txid <blobhex>: the transaction ID of the signed blob.
         let blob = unhex(args[1].clone())

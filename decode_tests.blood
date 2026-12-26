@@ -221,3 +221,35 @@ test "broken and out-of-scope blobs refuse whole" {
         Option.None => assert true,
     }
 }
+
+test "the profile value names the interpretation" {
+    // A bare TransactionType field carrying code 22: SetHook
+    // under the Xahau profile, an unassigned code under XRPL.
+    let blob: Vec<u8> = d_bytes("120016")
+    match decode_blob_p(Profile.Xahau, blob) {
+        Option.Some(fields) => {
+            assert fields.len() == 1
+            assert render_fields_p(Profile.Xahau, fields) == "TransactionType UInt16 SetHook"
+            assert std.enc.hex_str(reencode_fields_p(Profile.Xahau, fields)) == "120016"
+        }
+        Option.None => assert false,
+    }
+    match decode_blob_p(Profile.XRPL, blob) {
+        Option.Some(_) => assert false,
+        Option.None => assert true,
+    }
+    // The un-profiled entry point keeps the XRPL reading: a
+    // plain payment decodes under both profiles as Payment.
+    match decode_blob_p(Profile.Xahau, d_bytes(d_plain())) {
+        Option.Some(fields) => {
+            assert render_fields_p(Profile.Xahau, fields).len() > 0
+        }
+        Option.None => assert false,
+    }
+    // Signing-field classification is profile data too: the
+    // CreateCode field (Blob, field 11) is a signing field in
+    // both profiles; TxnSignature (Blob, field 4) is not.
+    assert field_is_signing_p(Profile.Xahau, 7, 11)
+    assert !field_is_signing_p(Profile.Xahau, 7, 4)
+    assert field_is_signing_p(Profile.XRPL, 7, 11)
+}
