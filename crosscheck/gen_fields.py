@@ -76,6 +76,7 @@ def main():
         return 1
 
     by_key = {}
+    signing_by_key = {}
     collisions = 0
     for name, info in D["FIELDS"].items():
         if not info.get("isSerialized"):
@@ -89,6 +90,7 @@ def main():
             collisions += 1
             continue
         by_key[key] = name
+        signing_by_key[key] = bool(info.get("isSigningField"))
 
     tx_by_code = {}
     for name, code in D["TRANSACTION_TYPES"].items():
@@ -215,6 +217,21 @@ def main():
     for code, name in sorted(tx_by_code.items()):
         lines.append(f'    if name == "{name}" {{ return {code} }}')
     lines.append("    0")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// Batch C.1: the signing-field table. The definitions mark")
+    lines.append("/// each serialized field as a signing field or not. The")
+    lines.append("/// signing form of a transaction carries the signing fields")
+    lines.append("/// only. This table generates from the same definitions, so")
+    lines.append("/// no hand-kept exclusion list exists anywhere in the")
+    lines.append("/// package. TxnSignature and Signers are the best known")
+    lines.append("/// non-signing fields. Both answer false here.")
+    lines.append("pub fn field_is_signing(type_code: u32, field_code: u32) -> bool {")
+    lines.append("    let key: u32 = type_code * 256 + field_code")
+    for (tcode, nth), name in sorted(by_key.items()):
+        v = "true" if signing_by_key[(tcode, nth)] else "false"
+        lines.append(f"    if key == {tcode * 256 + nth} {{ return {v} }}")
+    lines.append("    false")
     lines.append("}")
     lines.append("")
 

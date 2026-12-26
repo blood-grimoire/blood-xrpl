@@ -255,6 +255,8 @@ fn build_bag(args: Vec<str>, at: u64) -> Option<xrpl.TxBag> {
                     if tc2 == 7 { xrpl.bag_blob(b, name, raw) }
                     else if tc2 == 8 { xrpl.bag_account(b, name, raw) }
                     else { xrpl.bag_add(b, name, raw) }
+                } else if kind == "raw" {
+                    xrpl.bag_add(b, name, unhex(args[i + 2].clone()))
                 } else if kind == "curr" {
                     xrpl.bag_currency(b, name, args[i + 2].clone())
                 } else if kind == "pathset1" {
@@ -552,6 +554,31 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.I
             Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
             Option.None => std.sys.Stdio.write_out("REFUSED\n")?
         }
+    } else if mode == "txfilln" {
+        // txfilln <seq> <openfee> <reserveinc> <ledgeridx> <signers>
+        //         <nid|-1> <TypeName> <triples...>
+        // Like txfill, with an explicit network identity argument.
+        let inputs: xrpl.FillInputs = xrpl.FillInputs {
+            sequence: parse_u64(args[1].clone()).to_u32(),
+            open_fee_drops: parse_u64(args[2].clone()),
+            reserve_inc_drops: parse_u64(args[3].clone()),
+            ledger_index: parse_u64(args[4].clone()).to_u32(),
+            signers_count: parse_u64(args[5].clone()).to_u32(),
+        }
+        let nid: Option<u32> = parse_opt(args[6].clone())
+        let filled: Option<xrpl.TxBag> = match build_bag(args, 7) {
+            Option.Some(b) => xrpl.autofill(b, xrpl.xrpl_testnet_config(), inputs, nid),
+            Option.None => Option<xrpl.TxBag>.None,
+        }
+        match print_bag(filled) {
+            Option.Some(blob) => std.sys.Stdio.write_out("BLOB ${std.enc.hex_str(blob)}\n")?
+            Option.None => std.sys.Stdio.write_out("REFUSED\n")?
+        }
+    } else if mode == "sigstate" {
+        // sigstate <blobhex>: the shared signature-state
+        // classifier's word for the blob.
+        let blob = unhex(args[1].clone())
+        std.sys.Stdio.write_out("STATE ${xrpl.signature_state_blob(blob)}\n")?
     } else if mode == "txsign" {
         // txsign <entropy-hex> <TypeName> <triples...>: the bag,
         // the entropy's key in SigningPubKey, signed, serialized.

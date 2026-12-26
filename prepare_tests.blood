@@ -228,7 +228,7 @@ test "blocker check names the window and the objects" {
     }
     assert account_delete_blockers(clear).len() == 0
     let blocked: DeleteFacts = DeleteFacts {
-        sequence: 100, ledger_index: 355, escrows: 2, paychans: 0,
+        sequence: 100, ledger_index: 354, escrows: 2, paychans: 0,
         checks: 0, nftoken_pages: 1, trustlines: 0,
     }
     let names: Vec<str> = account_delete_blockers(blocked)
@@ -236,6 +236,30 @@ test "blocker check names the window and the objects" {
     assert names[0] == "sequence_window"
     assert names[1] == "escrows"
     assert names[2] == "nftoken_pages"
+}
+
+test "blocker window boundary follows the pinned current wording" {
+    // The pinned source is the current xrpl.org Deleting
+    // Accounts page. Its wording: sequence plus 255 must be
+    // less than or equal to the current ledger index. At
+    // sequence 100 the window opens at ledger index 355.
+    let at_boundary: DeleteFacts = DeleteFacts {
+        sequence: 100, ledger_index: 355, escrows: 0, paychans: 0,
+        checks: 0, nftoken_pages: 0, trustlines: 0,
+    }
+    assert account_delete_blockers(at_boundary).len() == 0
+    let below_boundary: DeleteFacts = DeleteFacts {
+        sequence: 100, ledger_index: 354, escrows: 0, paychans: 0,
+        checks: 0, nftoken_pages: 0, trustlines: 0,
+    }
+    let names: Vec<str> = account_delete_blockers(below_boundary)
+    assert names.len() == 1 && names[0] == "sequence_window"
+    // A sequence at the u32 maximum cannot wrap the window.
+    let max_seq: DeleteFacts = DeleteFacts {
+        sequence: 4294967295, ledger_index: 4294967295, escrows: 0,
+        paychans: 0, checks: 0, nftoken_pages: 0, trustlines: 0,
+    }
+    assert account_delete_blockers(max_seq).len() == 1
 }
 
 test "signers attach sorted by account id and duplicates refuse" {
@@ -262,6 +286,393 @@ test "signers attach sorted by account id and duplicates refuse" {
             match bag_attach_signers(p_base(), [w_lo.clone(), w_lo]) {
                 Option.Some(_) => assert false
                 Option.None => assert true
+            }
+        }
+        Option.None => assert false
+    }
+}
+
+// ----------------------------------------------------------------
+// Batch C.1 tests. BG-07 two-stage validation, BG-08 checked
+// autofill arithmetic and network identity, BG-09 multisign
+// hardening and the signature-state classifier.
+// ----------------------------------------------------------------
+
+test "stage 1 refuses a duplicate field inserted directly into the vector" {
+    let b: TxBag = p_base()
+    let dup: Field = b.fields[1].clone()
+    let fields: Vec<Field> = []
+    for f in b.fields { fields.push(f.clone()) }
+    fields.push(dup)
+    let direct: TxBag = TxBag { fields: fields }
+    assert !bag_validate_wire(direct)
+    assert !bag_validate_tx(direct)
+    match bag_serialize(direct) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "stage 1 refuses an invalid account id length on the raw path and the direct path" {
+    let b: TxBag = must_bag(bag_new("Payment"))
+    match bag_add(b, "Account", p_rep(0x11u8, 19)) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_add(b, "Account", p_rep(0x11u8, 21)) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // The same defect built by writing the field vector
+    // directly. The Account field carries 19 bytes.
+    let tt: Field = Field { type_code: 1, field_code: 2, raw: p_bytes("0000"), children: [] }
+    let acct: Field = Field { type_code: 8, field_code: 1, raw: p_rep(0x11u8, 19), children: [] }
+    let direct: TxBag = TxBag { fields: [tt, acct] }
+    assert !bag_validate_wire(direct)
+    match bag_serialize(direct) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "stage 1 refuses malformed composites that carry only a correct closing marker" {
+    // An STObject value of junk bytes plus the object end
+    // marker. The inner bytes parse as no field stream.
+    let obj: Field = Field { type_code: 14, field_code: 16, raw: p_cat(p_bytes("1234"), p_bytes("e1")), children: [] }
+    let bag1: TxBag = TxBag { fields: [obj] }
+    assert !bag_validate_wire(bag1)
+    // An STArray value of junk bytes plus the array end
+    // marker, carried as the Memos field of a full Payment.
+    let b: TxBag = p_base()
+    let fields: Vec<Field> = []
+    for f in b.fields { fields.push(f.clone()) }
+    fields.push(Field { type_code: 15, field_code: 9, raw: p_cat(p_bytes("00"), p_bytes("f1")), children: [] })
+    let bag2: TxBag = TxBag { fields: fields }
+    assert !bag_validate_wire(bag2)
+    match bag_serialize(bag2) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "typed adders refuse a value of the wrong wire type" {
+    let b: TxBag = p_base()
+    match bag_u32(b, "Amount", 5) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_blob(b, "Sequence", p_bytes("00000007")) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_amount_drops(b, "Sequence", 5) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_account(b, "Fee", p_rep(0x11u8, 20)) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    match bag_u16(b, "Sequence", 5) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "stage 2 refuses a field the codec knows but the transaction type forbids" {
+    // LimitAmount is a TrustSet field. The bag accepts it at
+    // stage 1. A Payment must refuse it at stage 2.
+    let b: TxBag = p_base()
+    let with_limit: TxBag = must_bag(bag_amount_iou(b, "LimitAmount", "100", "USD", p_rep(0x22u8, 20)))
+    assert bag_validate_wire(with_limit)
+    assert !bag_validate_tx(with_limit)
+    match bag_serialize(with_limit) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "stage 2 refuses a payment that lacks a required field" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_amount_drops(b1, "Amount", 500))
+    assert bag_validate_wire(b2)
+    assert !bag_validate_tx(b2)
+    match bag_serialize(b2) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "canonical serialization and strict decode agree" {
+    let b: TxBag = p_base()
+    let blob: Vec<u8> = must_bytes(bag_serialize(b))
+    match decode_blob(blob) {
+        Option.Some(fields) => {
+            assert reencode_fields(fields) == blob
+            let decoded: TxBag = TxBag { fields: fields }
+            assert bag_validate_tx(decoded)
+            assert must_bytes(bag_serialize(decoded)) == blob
+        }
+        Option.None => assert false
+    }
+}
+
+test "autofill refuses the ledger index addition past the u32 maximum" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let at_max: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 4294967295, signers_count: 0,
+    }
+    match autofill(b1, xrpl_testnet_config(), at_max, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    let at_edge: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 4294967275, signers_count: 0,
+    }
+    match autofill(b1, xrpl_testnet_config(), at_edge, Option<u32>.None) {
+        Option.Some(filled) => {
+            assert must_bytes(bag_get(filled, "LastLedgerSequence")) == p_bytes("ffffffff")
+        }
+        Option.None => assert false
+    }
+}
+
+test "autofill refuses a fee multiplication that overflows and a fee past the native bound" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    // The maximum u64 fee input with one signer. The product
+    // passes the u64 bound at a signer count of zero and fails
+    // the native amount bound. Both paths refuse.
+    let max_fee: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 18446744073709551615, reserve_inc_drops: 200000,
+        ledger_index: 10, signers_count: 0,
+    }
+    match autofill(b1, xrpl_testnet_config(), max_fee, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // A fee input of 2^63 with one signer. The product
+    // overflows u64. The checked multiplication refuses.
+    let half_max: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 9223372036854775808, reserve_inc_drops: 200000,
+        ledger_index: 10, signers_count: 1,
+    }
+    match autofill(b1, xrpl_testnet_config(), half_max, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "autofill refuses an excessive signer count and prices a zero count at the base fee" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let excessive: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 10, signers_count: 33,
+    }
+    match autofill(b1, xrpl_testnet_config(), excessive, Option<u32>.None) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    let zero: FillInputs = FillInputs {
+        sequence: 1, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 10, signers_count: 0,
+    }
+    match autofill(b1, xrpl_testnet_config(), zero, Option<u32>.None) {
+        Option.Some(filled) => {
+            match bag_get(filled, "Fee") {
+                Option.Some(fee) => assert fee == must_bytes(native_amount_bytes(12))
+                Option.None => assert false
+            }
+        }
+        Option.None => assert false
+    }
+}
+
+test "the native amount boundary stands at 2^62 drops" {
+    let b: TxBag = must_bag(bag_new("Payment"))
+    match bag_amount_drops(b, "Amount", 4611686018427387903) {
+        Option.Some(_) => assert true
+        Option.None => assert false
+    }
+    match bag_amount_drops(b, "Amount", 4611686018427387904) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "autofill preserves caller fields and refuses a conflicting network identity" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_u32(b1, "Sequence", 7))
+    let b3: TxBag = must_bag(bag_u32(b2, "NetworkID", 21338))
+    let inputs: FillInputs = FillInputs {
+        sequence: 100, open_fee_drops: 12, reserve_inc_drops: 200000,
+        ledger_index: 5000, signers_count: 0,
+    }
+    // A conflicting supplied network identity refuses.
+    match autofill(b3, xrpl_testnet_config(), inputs, Option<u32>.Some(1)) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // The same identity fills. The caller Sequence stands.
+    // The bag NetworkID stands.
+    match autofill(b3, xrpl_testnet_config(), inputs, Option<u32>.Some(21338)) {
+        Option.Some(filled) => {
+            assert must_bytes(bag_get(filled, "Sequence")) == p_bytes("00000007")
+            assert must_bytes(bag_get(filled, "NetworkID")) == p_bytes("0000535a")
+        }
+        Option.None => assert false
+    }
+    // No supplied identity fills. The bag NetworkID stands.
+    match autofill(b3, xrpl_testnet_config(), inputs, Option<u32>.None) {
+        Option.Some(filled) => {
+            assert must_bytes(bag_get(filled, "NetworkID")) == p_bytes("0000535a")
+        }
+        Option.None => assert false
+    }
+    // A bag with no NetworkID takes the supplied identity.
+    match autofill(b2, xrpl_testnet_config(), inputs, Option<u32>.Some(21338)) {
+        Option.Some(filled) => {
+            assert must_bytes(bag_get(filled, "NetworkID")) == p_bytes("0000535a")
+        }
+        Option.None => assert false
+    }
+}
+
+test "multisign payload refuses a missing signing pubkey and a non-empty one" {
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let signer: Vec<u8> = p_rep(0x11u8, 20)
+    match multisign_payload(b1, signer) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    let keyed: TxBag = must_bag(bag_blob(b1, "SigningPubKey", p_rep(0xedu8, 33)))
+    match multisign_payload(keyed, signer) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "attach refuses zero entries a missing signer account and a malformed signature" {
+    let b: TxBag = p_base()
+    match bag_attach_signers(b, []) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // An entry with a public key and a signature but no
+    // account field.
+    let no_acct: Vec<Field> = [
+        Field { type_code: 7, field_code: 3, raw: p_cat(p_bytes("ed"), p_rep(0x01u8, 32)), children: [] },
+        Field { type_code: 7, field_code: 4, raw: p_rep(0xaau8, 64), children: [] },
+    ]
+    let w_no_acct: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(no_acct), children: no_acct }
+    match bag_attach_signers(b, [w_no_acct]) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // An entry whose signature stands one byte short for its
+    // Ed25519 key.
+    let bad_sig: Vec<Field> = [
+        Field { type_code: 8, field_code: 1, raw: p_rep(0x11u8, 20), children: [] },
+        Field { type_code: 7, field_code: 3, raw: p_cat(p_bytes("ed"), p_rep(0x01u8, 32)), children: [] },
+        Field { type_code: 7, field_code: 4, raw: p_rep(0xaau8, 63), children: [] },
+    ]
+    let w_bad: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(bad_sig), children: bad_sig }
+    match bag_attach_signers(b, [w_bad]) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // An entry with no signature field at all.
+    let no_sig: Vec<Field> = [
+        Field { type_code: 8, field_code: 1, raw: p_rep(0x11u8, 20), children: [] },
+        Field { type_code: 7, field_code: 3, raw: p_cat(p_bytes("ed"), p_rep(0x01u8, 32)), children: [] },
+    ]
+    let w_nosig: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(no_sig), children: no_sig }
+    match bag_attach_signers(b, [w_nosig]) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "combine refuses a base with no signers and a base with no signing pubkey" {
+    // A plain unsigned Payment blob. The combination would
+    // carry zero signer entries.
+    let plain: Vec<u8> = must_bytes(bag_serialize(p_base()))
+    match combine_blobs([plain]) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+    // A Payment blob built with no SigningPubKey field at
+    // all. The multisign base must carry the field, empty.
+    let b0: TxBag = must_bag(bag_new("Payment"))
+    let b1: TxBag = must_bag(bag_account_addr(b0, "Account", "rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW"))
+    let b2: TxBag = must_bag(bag_account_addr(b1, "Destination", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"))
+    let b3: TxBag = must_bag(bag_amount_drops(b2, "Amount", 1000))
+    let b4: TxBag = must_bag(bag_amount_drops(b3, "Fee", 10))
+    let b5: TxBag = must_bag(bag_u32(b4, "Sequence", 7))
+    let no_spk: Vec<u8> = must_bytes(bag_serialize(b5))
+    match combine_blobs([no_spk]) {
+        Option.Some(_) => assert false
+        Option.None => assert true
+    }
+}
+
+test "the classifier names the four signature states" {
+    assert signature_state(p_base()) == "unsigned"
+    assert signature_state_blob(must_bytes(bag_serialize(p_base()))) == "unsigned"
+    // Single-signed shape. A real key shape and a 64-byte
+    // signature shape stand in the bag. The classifier reads
+    // shape. It verifies nothing.
+    let b1: TxBag = must_bag(bag_blob(p_base(), "TxnSignature", p_rep(0xaau8, 64)))
+    let fields: Vec<Field> = []
+    for f in b1.fields {
+        if f.type_code == 7 && f.field_code == 3 {
+            fields.push(Field { type_code: 7, field_code: 3, raw: p_cat(p_bytes("ed"), p_rep(0x01u8, 32)), children: [] })
+        } else {
+            fields.push(f.clone())
+        }
+    }
+    let signed_bag: TxBag = TxBag { fields: fields }
+    assert signature_state(signed_bag) == "single_signed"
+    // A signature over an empty SigningPubKey is malformed.
+    let bad: TxBag = must_bag(bag_blob(p_base(), "TxnSignature", p_rep(0xaau8, 64)))
+    assert signature_state(bad) == "malformed"
+    // Multisigned shape. One valid entry attaches to the
+    // unsigned base.
+    let lo: Vec<u8> = p_rep(0x11u8, 20)
+    let e_lo: Vec<Field> = must_fields(signer_fields(lo, p_cat(p_bytes("ed"), p_rep(0x02u8, 32)), p_rep(0xbbu8, 64)))
+    let w_lo: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(e_lo), children: e_lo }
+    let multi: TxBag = must_bag(bag_attach_signers(p_base(), [w_lo]))
+    assert signature_state(multi) == "multisigned"
+    assert signature_state_blob(must_bytes(bag_serialize(multi))) == "multisigned"
+    // A blob that does not decode is malformed.
+    assert signature_state_blob(p_bytes("1200")) == "malformed"
+}
+
+test "combine merges fabricated signer blobs and permutations give identical bytes" {
+    let lo: Vec<u8> = p_rep(0x11u8, 20)
+    let hi: Vec<u8> = p_rep(0x22u8, 20)
+    let e_lo: Vec<Field> = must_fields(signer_fields(lo, p_cat(p_bytes("ed"), p_rep(0x02u8, 32)), p_rep(0xbbu8, 64)))
+    let e_hi: Vec<Field> = must_fields(signer_fields(hi, p_cat(p_bytes("ed"), p_rep(0x01u8, 32)), p_rep(0xaau8, 64)))
+    let w_lo: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(e_lo), children: e_lo }
+    let w_hi: Field = Field { type_code: 14, field_code: 16, raw: object_bytes(e_hi), children: e_hi }
+    let b1: TxBag = must_bag(bag_attach_signers(p_base(), [w_lo.clone()]))
+    let b2: TxBag = must_bag(bag_attach_signers(p_base(), [w_hi]))
+    let blob1: Vec<u8> = must_bytes(bag_serialize(b1))
+    let blob2: Vec<u8> = must_bytes(bag_serialize(b2))
+    assert blob1.len() > 0 && blob2.len() > 0
+    match combine_blobs([blob1.clone(), blob2.clone()]) {
+        Option.Some(combined) => {
+            assert signature_state_blob(combined) == "multisigned"
+            match combine_blobs([blob2, blob1]) {
+                Option.Some(rev) => assert rev == combined
+                Option.None => assert false
             }
         }
         Option.None => assert false

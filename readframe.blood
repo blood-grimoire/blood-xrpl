@@ -26,7 +26,9 @@
 /// The transport half of the frame — the effect a spell provides
 /// to carry a read to a node — is designed in DESIGN.md. It does
 /// not live in this package, because this package declares
-/// `caps: []` and the compiler holds that line.
+/// `caps: []` and the compiler checks that declaration for Blood
+/// code. The check is compiler capability enforcement. It is not
+/// operating-system confinement.
 ///
 /// Tests: `readframe_tests.blood`.
 namespace xrpl;

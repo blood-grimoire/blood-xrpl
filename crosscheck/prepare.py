@@ -21,6 +21,12 @@ amounts, short accounts, mismatched combine bases, a repeated
 signer, a master signature inside a combine, a claim with a
 short channel. Each case names its expected refusal.
 
+Batch C.1 adds a third section: the two-stage validation
+split (BG-07), checked autofill arithmetic and the network
+identity rule (BG-08), and multisign hardening with the
+shared signature-state classifier (BG-09). Each case carries
+its batch prefix in its label.
+
 Usage: python3 prepare.py [path-to-driver-binary]
 Needs the court venv (xrpl-py) on PYTHONPATH and the driver run
 with LD_LIBRARY_PATH pointed at the local libsecp256k1 install.
@@ -397,8 +403,14 @@ check("claim-signature",
 # ----------------------------------------------------------------
 
 def mirror(seq, ledger, esc, pay, chk, nft, trust):
+    # Batch C.1 pins the current xrpl.org Deleting Accounts
+    # wording: sequence plus 255 must be less than or equal to
+    # the current ledger index. The blocker stands when
+    # sequence plus 255 is greater than the ledger index. The
+    # historical XLS-0007 wording (at least 256 less) differs
+    # at exactly one ledger, index sequence plus 255.
     out = []
-    if ledger < seq + 256:
+    if seq + 255 > ledger:
         out.append("sequence_window")
     if esc > 0:
         out.append("escrows")
@@ -415,7 +427,8 @@ def mirror(seq, ledger, esc, pay, chk, nft, trust):
 
 for label, facts in [
     ("blockers-clear", (100, 356, 0, 0, 0, 0, 0)),
-    ("blockers-window", (100, 355, 0, 0, 0, 0, 0)),
+    ("blockers-boundary-pinned-wording", (100, 355, 0, 0, 0, 0, 0)),
+    ("blockers-window", (100, 354, 0, 0, 0, 0, 0)),
     ("blockers-objects", (100, 900, 2, 1, 0, 3, 0)),
     ("blockers-all", (100, 100, 1, 1, 1, 1, 1)),
 ]:
@@ -465,6 +478,144 @@ check_refused("adv-ms-payload-keyed",
     ["ms-payload", signed_master, B_ADDR])
 check_refused("adv-combine-truncated",
     ["ms-combine", blob_b, blob_c[:40]])
+
+# ----------------------------------------------------------------
+# Batch C.1: BG-07 stage separation, BG-08 checked arithmetic
+# and network identity, BG-09 multisign hardening.
+# ----------------------------------------------------------------
+
+# BG-07: an AccountID of 19 bytes through the raw adder path.
+check_refused("c1-raw-account-short",
+    ["tx", "Payment"] + BASE + ["Destination", "raw", "11" * 19])
+# BG-07: an STArray value of junk bytes plus its correct
+# closing marker. Stage 1 parses the composite. The marker
+# alone does not pass.
+check_refused("c1-memos-marker-only",
+    ["tx", "Payment"] + BASE + [
+        "Destination", "acct", DEST, "Amount", "drops", "1000",
+        "Memos", "raw", "00f1"])
+# BG-07: LimitAmount is known to the codec. A Payment forbids
+# it. Stage 2 refuses.
+check_refused("c1-payment-limitamount-stage2",
+    ["tx", "Payment"] + BASE + [
+        "Destination", "acct", DEST, "Amount", "drops", "1000",
+        "LimitAmount", "iou", "100", "USD", DEST])
+# BG-07: a Payment with no Destination fails stage 2 required
+# fields, though every field present is wire-valid.
+check_refused("c1-payment-no-destination-stage2",
+    ["tx", "Payment"] + BASE + ["Amount", "drops", "1000"])
+
+# BG-08: the ledger index addition refuses past the u32
+# maximum, and lands exactly on it at the edge.
+check_refused("c1-fill-ledger-overflow",
+    ["txfill", "100", "12", "200000", "4294967295", "0",
+     "Payment"] + fill_base)
+got = blob_of(["txfill", "100", "12", "200000", "4294967275", "0",
+               "Payment"] + fill_base)
+want = enc({"TransactionType": "Payment", "Account": ACCT,
+            "Destination": DEST, "Amount": "500", "Sequence": 100,
+            "Fee": "12", "LastLedgerSequence": 4294967295})
+check("c1-fill-ledger-edge", got, want)
+# BG-08: a fee input of 2^63 with one signer overflows the
+# u64 product. The checked multiplication refuses.
+check_refused("c1-fill-fee-overflow",
+    ["txfill", "100", "9223372036854775808", "200000", "5000", "1",
+     "Payment"] + fill_base)
+# BG-08: the maximum u64 fee input refuses at the native
+# amount bound.
+check_refused("c1-fill-fee-max-u64",
+    ["txfill", "100", "18446744073709551615", "200000", "5000", "0",
+     "Payment"] + fill_base)
+# BG-08: a signer count above 32 refuses. A signer list holds
+# at most 32 members.
+check_refused("c1-fill-signers-excessive",
+    ["txfill", "100", "12", "200000", "5000", "33",
+     "Payment"] + fill_base)
+# BG-08: network identity. A bag NetworkID that conflicts
+# with the supplied identity refuses. The same identity
+# fills and the NetworkID stands.
+nid_base = fill_base + ["NetworkID", "u", "21338"]
+check_refused("c1-fill-networkid-conflict",
+    ["txfilln", "100", "12", "200000", "5000", "0", "1",
+     "Payment"] + nid_base)
+got = blob_of(["txfilln", "100", "12", "200000", "5000", "0",
+               "21338", "Payment"] + nid_base)
+want = enc({"TransactionType": "Payment", "Account": ACCT,
+            "Destination": DEST, "Amount": "500", "Sequence": 100,
+            "Fee": "12", "LastLedgerSequence": 5020,
+            "NetworkID": 21338})
+check("c1-fill-networkid-match", got, want)
+
+# BG-09: a third signer. The combination of three per-signer
+# blobs stands identical under permutation of the inputs.
+ENT_D = bytes([0x0D] * 16)
+D_ADDR, D_SPK = signer_identity(ENT_D)
+blob_d = blob_of(["ms-sign", ms_blob, ENT_D.hex()])
+check("c1-multisign-signer-blob-d", blob_d,
+      expected_signer_blob(D_ADDR, ENT_D))
+entries3 = entries + [signer_entry(D_ADDR, ENT_D)]
+entries3.sort(key=lambda e: addresscodec.decode_classic_address(e["Signer"]["Account"]))
+tx_combined3 = dict(ms_tx)
+tx_combined3["Signers"] = entries3
+combined3 = blob_of(["ms-combine", blob_b, blob_c, blob_d])
+check("c1-multisign-combine-3", combined3, enc(tx_combined3))
+combined3_perm = blob_of(["ms-combine", blob_d, blob_b, blob_c])
+check("c1-multisign-combine-3-permuted", combined3_perm, combined3)
+
+# BG-09: a single-bit mutation of the signed base breaks
+# signature verification. The oracle verifies the original
+# signature over the original payload. The same signature
+# over the mutated payload fails.
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PublicKey,
+)
+from cryptography.exceptions import InvalidSignature
+
+payload_b = bytes.fromhex(encode_for_multisigning(ms_tx, B_ADDR))
+w_b = wallet_of(ENT_B)
+sig_b = bytes.fromhex(kp_sign(bytes.fromhex(payload_b.hex()), w_b.private_key))
+pub_b = Ed25519PublicKey.from_public_bytes(bytes.fromhex(B_SPK[2:]))
+try:
+    pub_b.verify(sig_b, payload_b)
+    check("c1-multisign-verify-original", "verified", "verified")
+except InvalidSignature:
+    check("c1-multisign-verify-original", "rejected", "verified")
+mut_tx = dict(ms_tx)
+mut_tx["Amount"] = "777001"
+payload_mut = bytes.fromhex(encode_for_multisigning(mut_tx, B_ADDR))
+# The mutation differs from the original payload in the
+# amount bytes. One differing byte stands for the class.
+diff_bits = sum(bin(a ^ b).count("1") for a, b in zip(payload_b, payload_mut))
+try:
+    pub_b.verify(sig_b, payload_mut)
+    check("c1-multisign-mutation-fails", "verified", "rejected")
+except InvalidSignature:
+    check("c1-multisign-mutation-fails",
+          "rejected (payload differs in %d bits)" % diff_bits,
+          "rejected (payload differs in %d bits)" % diff_bits)
+
+# BG-09: the shared signature-state classifier, over blobs.
+def state_of(blobhex):
+    line = run(["sigstate", blobhex])
+    return line[6:] if line.startswith("STATE ") else line
+
+check("c1-state-unsigned", state_of(ms_blob), "unsigned")
+check("c1-state-single-signed", state_of(signed_master), "single_signed")
+check("c1-state-multisigned", state_of(combined), "multisigned")
+check("c1-state-malformed-truncated", state_of(blob_b[:40]), "malformed")
+sig_over_empty = enc({"TransactionType": "Payment", "Account": ACCT,
+                      "Destination": DEST, "Amount": "1000",
+                      "Fee": "10", "Sequence": 7, "SigningPubKey": "",
+                      "TxnSignature": "AB" * 64})
+check("c1-state-malformed-sig-over-empty-key",
+      state_of(sig_over_empty), "malformed")
+# BG-09: combine refuses a base whose SigningPubKey stands
+# absent, and a combination with zero signer entries.
+no_spk = enc({"TransactionType": "Payment", "Account": ACCT,
+              "Destination": DEST, "Amount": "1000", "Fee": "10",
+              "Sequence": 7})
+check_refused("c1-combine-no-signing-pubkey", ["ms-combine", no_spk])
+check_refused("c1-combine-zero-signers", ["ms-combine", ms_blob])
 
 print()
 print("prepare cross-check: %d agreed, %d failed" % (passed, failed))

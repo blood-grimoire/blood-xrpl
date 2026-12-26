@@ -23,12 +23,30 @@
 ///
 /// The working set this file prepares, each proven byte for byte
 /// against xrpl-py in `crosscheck/prepare.py`: Payment in full
-/// form (native and IOU amounts, SendMax, DeliverMax, Paths, the
+/// form (native and IOU amounts, SendMax, DeliverMin, Paths, the
 /// partial payment flag), TrustSet, Clawback, AccountSet,
 /// SetRegularKey, SignerListSet, TicketCreate, DepositPreauth,
 /// AccountDelete, OfferCreate, OfferCancel. The bag itself is
 /// generic: any field the definitions name can enter it, and the
 /// per-type constructors below are conveniences, not walls.
+///
+/// One name correction stands here. DeliverMax is not a binary
+/// field. DeliverMax is the XRPL JSON API v2 name for the
+/// serialized sfAmount field. This file adds no synthetic
+/// DeliverMax field. The README records the adapter rule for
+/// any future API adapter.
+///
+/// Batch C.1 splits validation into two stages. Stage 1 is wire
+/// construction. It checks field codes, lengths, ordering,
+/// encoding, and composite structure. Stage 2 is transaction
+/// validation. It checks required fields, the fields permitted
+/// for the transaction type, transaction-specific constraints,
+/// network rules, and signature state. `bag_validate_wire`
+/// runs stage 1. `bag_validate_tx` runs stage 1 and then
+/// stage 2. `bag_serialize` requires `bag_validate_tx`. The
+/// rule binds every construction path. A bag built by writing
+/// the public field vector directly must pass the same
+/// validation as a bag built through the adders.
 ///
 /// Autofill follows the xrpl-py 5.2.0 rules on fixed inputs, with
 /// one court addition stated in the open: the fee never falls
@@ -46,6 +64,21 @@
 /// signer who appears twice, and a base that already carries a
 /// master signature. Signers sort by account ID bytes, as the
 /// ledger requires.
+///
+/// Three prefixes stay distinct in this file. The transaction
+/// ID digest uses the TXN prefix, 0x54584E00. The single
+/// signature payload uses the STX prefix, 0x53545800. The
+/// multisignature payload uses the SMT prefix, 0x534D5400.
+///
+/// Batch C.1 adds the shared signature-state classifier.
+/// `signature_state` names a bag as unsigned, single-signed,
+/// multisigned, or malformed. `signature_state_blob` names a
+/// serialized blob the same way. Ward and Covenant consume or
+/// mirror this classifier. Byte assembly cannot establish
+/// signer authorization. Byte assembly cannot establish that a
+/// key belongs to a signer account. Byte assembly cannot
+/// establish that a signer set meets a quorum. The classifier
+/// names byte shape only.
 ///
 /// The payment channel claim payload stands here too: the
 /// CLM prefix form a channel claimant signs. The payload is
@@ -105,8 +138,10 @@ pub fn bag_get(bag: TxBag, name: str) -> Option<Vec<u8>> {
 /// object end marker, an STArray value with the array end
 /// marker, a PathSet value with its closing zero, a Vector256
 /// value must hold whole 32-byte entries, and a variable length
-/// value must fit the variable length encoding. A duplicate
-/// field refuses. An unknown name refuses.
+/// value must fit the variable length encoding. An AccountID
+/// value must stand at exactly 20 bytes. The AccountID rule
+/// binds this raw path as it binds the typed account adder.
+/// A duplicate field refuses. An unknown name refuses.
 pub fn bag_add(bag: TxBag, name: str, raw: Vec<u8>) -> Option<TxBag> {
     let t: u32 = field_type_of(name)
     let c: u32 = field_code_of(name)
@@ -117,6 +152,7 @@ pub fn bag_add(bag: TxBag, name: str, raw: Vec<u8>) -> Option<TxBag> {
         if raw.len() != type_fixed_len(t) { return Option<TxBag>.None }
     } else if class == 2 {
         if raw.len() > 918744 { return Option<TxBag>.None }
+        if t == 8 && raw.len() != 20 { return Option<TxBag>.None }
     } else if class == 3 {
         if raw.len() != 8 && raw.len() != 48 { return Option<TxBag>.None }
     } else if class == 4 {
@@ -148,6 +184,264 @@ pub fn bag_drop(bag: TxBag, name: str) -> TxBag {
         out.push(f.clone())
     }
     TxBag { fields: out }
+}
+
+/// The first `n` bytes of a value. The caller passes an `n`
+/// no larger than the value length.
+priv fn first_bytes(bytes: Vec<u8>, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < n && i < bytes.len() {
+        out.push(bytes[i])
+        i = i + 1
+    }
+    out
+}
+
+/// Stage 1 validation over one field list scope. The rules
+/// stand in `bag_validate_wire`. A nested scope validates by
+/// the same rules. A duplicate inside one scope refuses the
+/// whole bag.
+priv fn validate_field_list(fields: Vec<Field>) -> bool {
+    let i: u64 = 0
+    for f in fields {
+        let j: u64 = 0
+        for g in fields {
+            if j > i && g.type_code == f.type_code && g.field_code == f.field_code {
+                return false
+            }
+            j = j + 1
+        }
+        if !validate_field(f) { return false }
+        i = i + 1
+    }
+    true
+}
+
+/// Stage 1 validation of one field. The field name must come
+/// from the generated definitions. The value must fit the
+/// wire class of its type. A composite value must parse as a
+/// strict field stream. A closing marker alone does not pass.
+priv fn validate_field(f: Field) -> bool {
+    let name: str = field_name(f.type_code, f.field_code)
+    if name.len() == 0 { return false }
+    let class: u32 = type_wire_class(f.type_code)
+    if class == 1 {
+        if f.raw.len() != type_fixed_len(f.type_code) { return false }
+    } else if class == 2 {
+        if f.raw.len() > 918744 { return false }
+        if f.type_code == 8 && f.raw.len() != 20 { return false }
+    } else if class == 3 {
+        if f.raw.len() != 8 && f.raw.len() != 48 { return false }
+        match field_amount(f) {
+            Option.Some(_) => {}
+            Option.None => { return false }
+        }
+    } else if class == 4 {
+        if f.raw.len() == 0 || f.raw[f.raw.len() - 1] != 0xe1u8 { return false }
+        let inner: Vec<u8> = first_bytes(f.raw, f.raw.len() - 1)
+        match decode_blob(inner) {
+            Option.Some(children) => {
+                if reencode_fields(children) != inner { return false }
+                if !validate_field_list(children) { return false }
+            }
+            Option.None => { return false }
+        }
+    } else if class == 5 {
+        if f.raw.len() == 0 || f.raw[f.raw.len() - 1] != 0xf1u8 { return false }
+        let inner: Vec<u8> = first_bytes(f.raw, f.raw.len() - 1)
+        match decode_blob(inner) {
+            Option.Some(elements) => {
+                if reencode_fields(elements) != inner { return false }
+                for el in elements {
+                    if el.type_code != 14 { return false }
+                    if !validate_field(el) { return false }
+                }
+            }
+            Option.None => { return false }
+        }
+    } else if class == 6 {
+        if f.raw.len() == 0 || f.raw[f.raw.len() - 1] != 0x00u8 { return false }
+        match parse_pathset(f.raw) {
+            Option.Some(_) => {}
+            Option.None => { return false }
+        }
+    } else if class == 7 {
+        if f.raw.len() % 32 != 0 { return false }
+    } else {
+        return false
+    }
+    if f.type_code == 1 && f.field_code == 2 {
+        if f.raw.len() != 2 { return false }
+        let code: u32 = f.raw[0].to_u32() * 256 + f.raw[1].to_u32()
+        if tx_type_name(code).len() == 0 { return false }
+    }
+    true
+}
+
+/// Stage 1. Wire construction validation. The bag passes when
+/// every field is known to the definitions, no field repeats
+/// in its scope, every length fits its wire class, every
+/// amount parses, every PathSet parses, and every composite
+/// value parses as a strict field stream under its closing
+/// marker. This stage knows nothing about transaction types.
+pub fn bag_validate_wire(bag: TxBag) -> bool {
+    validate_field_list(bag.fields)
+}
+
+/// The fields every transaction type in the working set may
+/// carry, on top of its own list.
+priv fn field_common(name: str) -> bool {
+    name == "TransactionType" || name == "Account" ||
+    name == "Fee" || name == "Sequence" || name == "AccountTxnID" ||
+    name == "LastLedgerSequence" || name == "Flags" ||
+    name == "SourceTag" || name == "SigningPubKey" ||
+    name == "TxnSignature" || name == "Signers" || name == "Memos" ||
+    name == "NetworkID" || name == "TicketSequence"
+}
+
+/// Stage 2 permitted fields for one transaction type. The
+/// working set stands named. A type outside the working set
+/// answers true for every field. The chapter states that
+/// scope. Stage 2 makes no permitted-field claim for a type
+/// outside the working set.
+priv fn field_permitted(tx_name: str, name: str) -> bool {
+    if field_common(name) { return true }
+    if tx_name == "Payment" {
+        return name == "Destination" || name == "Amount" ||
+            name == "SendMax" || name == "DeliverMin" ||
+            name == "DestinationTag" || name == "Paths" ||
+            name == "InvoiceID"
+    }
+    if tx_name == "TrustSet" {
+        return name == "LimitAmount" || name == "QualityIn" ||
+            name == "QualityOut"
+    }
+    if tx_name == "Clawback" {
+        return name == "Amount" || name == "Holder"
+    }
+    if tx_name == "AccountSet" {
+        return name == "SetFlag" || name == "ClearFlag" ||
+            name == "Domain" || name == "EmailHash" ||
+            name == "MessageKey" || name == "TransferRate" ||
+            name == "TickSize" || name == "NFTokenMinter" ||
+            name == "WalletLocator" || name == "WalletSize"
+    }
+    if tx_name == "SetRegularKey" {
+        return name == "RegularKey"
+    }
+    if tx_name == "SignerListSet" {
+        return name == "SignerQuorum" || name == "SignerEntries"
+    }
+    if tx_name == "TicketCreate" {
+        return name == "TicketCount"
+    }
+    if tx_name == "DepositPreauth" {
+        return name == "Authorize" || name == "Unauthorize"
+    }
+    if tx_name == "AccountDelete" {
+        return name == "Destination" || name == "DestinationTag" ||
+            name == "CredentialIDs"
+    }
+    if tx_name == "OfferCreate" {
+        return name == "TakerGets" || name == "TakerPays" ||
+            name == "Expiration" || name == "OfferSequence"
+    }
+    if tx_name == "OfferCancel" {
+        return name == "OfferSequence"
+    }
+    true
+}
+
+/// Stage 2 required fields for one transaction type. Every
+/// type requires TransactionType and Account. The caller
+/// checks those before this function runs. This function
+/// names the extra required fields of the working set.
+priv fn required_present(bag: TxBag, tx_name: str) -> bool {
+    if tx_name == "Payment" {
+        return bag_has(bag, "Destination") && bag_has(bag, "Amount")
+    }
+    if tx_name == "TrustSet" {
+        return bag_has(bag, "LimitAmount")
+    }
+    if tx_name == "Clawback" {
+        return bag_has(bag, "Amount")
+    }
+    if tx_name == "SignerListSet" {
+        if !bag_has(bag, "SignerQuorum") { return false }
+        match bag_get(bag, "SignerQuorum") {
+            Option.Some(raw) => {
+                if raw.len() != 4 { return false }
+                let q: u32 = raw[0].to_u32() * 16777216 + raw[1].to_u32() * 65536 + raw[2].to_u32() * 256 + raw[3].to_u32()
+                if q == 0 { return true }
+                return bag_has(bag, "SignerEntries")
+            }
+            Option.None => { return false }
+        }
+    }
+    if tx_name == "TicketCreate" {
+        return bag_has(bag, "TicketCount")
+    }
+    if tx_name == "DepositPreauth" {
+        let a: bool = bag_has(bag, "Authorize")
+        let u: bool = bag_has(bag, "Unauthorize")
+        return (a && !u) || (!a && u)
+    }
+    if tx_name == "AccountDelete" {
+        return bag_has(bag, "Destination")
+    }
+    if tx_name == "OfferCreate" {
+        return bag_has(bag, "TakerGets") && bag_has(bag, "TakerPays")
+    }
+    if tx_name == "OfferCancel" {
+        return bag_has(bag, "OfferSequence")
+    }
+    true
+}
+
+/// Stage 2. Transaction validation. Stage 1 must pass first.
+/// The bag must carry a TransactionType the definitions name
+/// and an Account. Every field must stand permitted for the
+/// transaction type. The required fields of the type must
+/// stand present. The type-specific constraints in this
+/// function must hold. The signature state must stand
+/// consistent with the signature fields the bag carries.
+pub fn bag_validate_tx(bag: TxBag) -> bool {
+    if !bag_validate_wire(bag) { return false }
+    if !bag_has(bag, "TransactionType") { return false }
+    if !bag_has(bag, "Account") { return false }
+    let tx_name: str = match bag_get(bag, "TransactionType") {
+        Option.Some(raw) => {
+            if raw.len() != 2 { return false }
+            tx_type_name(raw[0].to_u32() * 256 + raw[1].to_u32())
+        }
+        Option.None => { return false }
+    }
+    if tx_name.len() == 0 { return false }
+    for f in bag.fields {
+        let name: str = field_name(f.type_code, f.field_code)
+        if !field_permitted(tx_name, name) { return false }
+    }
+    if !required_present(bag, tx_name) { return false }
+    match bag_get(bag, "Fee") {
+        Option.Some(raw) => {
+            if raw.len() != 8 { return false }
+        }
+        Option.None => {}
+    }
+    if tx_name == "Clawback" {
+        match bag_get(bag, "Amount") {
+            Option.Some(raw) => {
+                if raw.len() != 48 { return false }
+            }
+            Option.None => { return false }
+        }
+    }
+    let state: str = signature_state(bag)
+    if state == "malformed" { return false }
+    if bag_has(bag, "Signers") && state != "multisigned" { return false }
+    if bag_has(bag, "TxnSignature") && state != "single_signed" { return false }
+    true
 }
 
 priv fn be16(v: u32) -> Vec<u8> {
@@ -388,22 +682,27 @@ pub fn bag_array(bag: TxBag, name: str, element_name: str, elements: Vec<Vec<Fie
 }
 
 /// Serializes the bag to the transaction blob. The bag must
-/// carry a TransactionType and an Account. SigningPubKey and
-/// TxnSignature ride exactly as the bag holds them: prepare
-/// leaves SigningPubKey to the caller, and a prepared
-/// transaction normally carries it empty.
+/// pass stage 1 and stage 2 validation. The rule binds every
+/// construction path. A bag built by writing the public field
+/// vector directly faces the same gate as a bag built through
+/// the adders. SigningPubKey and TxnSignature ride exactly as
+/// the bag holds them: prepare leaves SigningPubKey to the
+/// caller, and a prepared transaction normally carries it
+/// empty.
 pub fn bag_serialize(bag: TxBag) -> Option<Vec<u8>> {
-    if !bag_has(bag, "TransactionType") { return Option<Vec<u8>>.None }
-    if !bag_has(bag, "Account") { return Option<Vec<u8>>.None }
+    if !bag_validate_tx(bag) { return Option<Vec<u8>>.None }
     Option<Vec<u8>>.Some(encode_fields(bag.fields))
 }
 
-/// The signing form of the bag: every field except
-/// TxnSignature, in canonical order.
+/// The signing form of the bag: the signing fields only, in
+/// canonical order. The generated definitions decide which
+/// fields are signing fields. `field_is_signing` in
+/// `fields.blood` generates from the pinned definitions. No
+/// hand-kept exclusion list exists in this package.
 pub fn bag_signing_fields(bag: TxBag) -> Vec<Field> {
     let out: Vec<Field> = []
     for f in bag.fields {
-        if f.type_code == 7 && f.field_code == 4 { continue }
+        if !field_is_signing(f.type_code, f.field_code) { continue }
         out.push(f.clone())
     }
     out
@@ -423,8 +722,12 @@ pub fn bag_signing_payload(bag: TxBag) -> Option<Vec<u8>> {
     Option<Vec<u8>>.Some(out)
 }
 
-/// SHA-512Half of the bag's signing payload: the digest a
-/// single signer signs and the digest Blood Oath binds.
+/// SHA-512Half of the bag's signing payload. The payload
+/// carries the STX prefix, 0x53545800. A single signer signs
+/// this digest. This digest is not a transaction ID. The
+/// transaction ID digest uses the TXN prefix, 0x54584E00,
+/// over the signed blob. The multisignature payload uses the
+/// SMT prefix, 0x534D5400. The three digests stay distinct.
 pub fn bag_signing_hash(bag: TxBag) -> Option<[u8; 32]> {
     match bag_signing_payload(bag) {
         Option.Some(payload) => {
@@ -469,8 +772,35 @@ pub struct FillInputs {
 /// a registry label, not a wire value, and autofill never
 /// writes it on its own. The Xahau caller passes 21338 for the
 /// testnet, or the config's wire value when Batch D reads it.
+///
+/// Batch C.1 adds checked arithmetic and a network identity
+/// rule. Every arithmetic step checks its bound before it
+/// runs. The fee multiplication checks the u64 bound. The
+/// ledger index addition checks the u32 bound. A signer count
+/// above 32 refuses. A signer list holds at most 32 members,
+/// so no multisigned transaction can carry more signers. The
+/// network_id argument carries the network identity of the
+/// supplied ledger facts. A bag that already carries a
+/// NetworkID keeps it when the argument names the same value
+/// or no value. A bag NetworkID that conflicts with the
+/// supplied network identity refuses the fill. Autofill never
+/// overwrites a NetworkID.
 pub fn autofill(bag: TxBag, cfg: NetworkConfig, inputs: FillInputs, network_id: Option<u32>) -> Option<TxBag> {
     if cfg.base_fee_drops == 0 { return Option<TxBag>.None }
+    if inputs.signers_count > 32 { return Option<TxBag>.None }
+    match network_id {
+        Option.Some(nid) => {
+            match bag_get(bag, "NetworkID") {
+                Option.Some(raw) => {
+                    if raw.len() != 4 { return Option<TxBag>.None }
+                    let held: u32 = raw[0].to_u32() * 16777216 + raw[1].to_u32() * 65536 + raw[2].to_u32() * 256 + raw[3].to_u32()
+                    if held != nid { return Option<TxBag>.None }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
     let out: TxBag = bag.clone()
     if !bag_has(out, "Sequence") {
         match bag_u32(out, "Sequence", inputs.sequence) {
@@ -484,7 +814,9 @@ pub fn autofill(bag: TxBag, cfg: NetworkConfig, inputs: FillInputs, network_id: 
             inputs.reserve_inc_drops
         } else {
             let base: u64 = if inputs.open_fee_drops > cfg.base_fee_drops { inputs.open_fee_drops } else { cfg.base_fee_drops }
-            base * (1 + inputs.signers_count.to_u64())
+            let mult: u64 = 1 + inputs.signers_count.to_u64()
+            if base > 18446744073709551615u64 / mult { return Option<TxBag>.None }
+            base * mult
         }
         if fee == 0 { return Option<TxBag>.None }
         match bag_amount_drops(out, "Fee", fee) {
@@ -493,7 +825,8 @@ pub fn autofill(bag: TxBag, cfg: NetworkConfig, inputs: FillInputs, network_id: 
         }
     }
     if !bag_has(out, "LastLedgerSequence") {
-        match bag_u32(out, "LastLedgerSequence", inputs.ledger_index + 20) {
+        if inputs.ledger_index.to_u64() + 20 > 4294967295 { return Option<TxBag>.None }
+        match bag_u32(out, "LastLedgerSequence", (inputs.ledger_index.to_u64() + 20).to_u32()) {
             Option.Some(b) => { out = b }
             Option.None => { return Option<TxBag>.None }
         }
@@ -534,10 +867,166 @@ pub fn multisign_payload(bag: TxBag, signer_id: Vec<u8>) -> Option<Vec<u8>> {
     Option<Vec<u8>>.Some(out)
 }
 
+/// The shape check for one signature against its public key.
+/// An Ed25519 key takes a 64-byte signature. A secp256k1 key
+/// takes a DER signature with a consistent length structure.
+/// This check reads shape only. It verifies no signature. It
+/// proves no key belongs to any account.
+priv fn signature_shape_ok(pubkey: Vec<u8>, sig: Vec<u8>) -> bool {
+    if pubkey.len() != 33 { return false }
+    if pubkey[0] == 0xedu8 {
+        return sig.len() == 64
+    }
+    if pubkey[0] == 0x02u8 || pubkey[0] == 0x03u8 {
+        if sig.len() < 8 { return false }
+        if sig[0] != 0x30u8 { return false }
+        if sig[1].to_u64() + 2 != sig.len() { return false }
+        if sig[2] != 0x02u8 { return false }
+        let r_end: u64 = 4 + sig[3].to_u64()
+        if r_end + 2 > sig.len() { return false }
+        if sig[r_end] != 0x02u8 { return false }
+        return r_end + 2 + sig[r_end + 1].to_u64() == sig.len()
+    }
+    false
+}
+
+/// The raw bytes of one named inner field of a Signer object.
+/// The codes come from the definitions. Account is (8, 1).
+/// SigningPubKey is (7, 3). TxnSignature is (7, 4).
+priv fn signer_inner(children: Vec<Field>, type_code: u32, field_code: u32) -> Option<Vec<u8>> {
+    for g in children {
+        if g.type_code == type_code && g.field_code == field_code {
+            return Option<Vec<u8>>.Some(g.raw.clone())
+        }
+    }
+    Option<Vec<u8>>.None
+}
+
+/// One Signer entry passes when it carries an account at 20
+/// bytes, a public key, and a signature whose shape fits the
+/// key. A missing account refuses. A missing signature
+/// refuses. A malformed signature refuses at this stage.
+/// This stage is assembly validation. Cryptographic
+/// verification stands outside it.
+priv fn signer_entry_ok(children: Vec<Field>) -> bool {
+    let acct: Vec<u8> = match signer_inner(children, 8, 1) {
+        Option.Some(v) => v,
+        Option.None => { return false }
+    }
+    if acct.len() != 20 { return false }
+    let pubkey: Vec<u8> = match signer_inner(children, 7, 3) {
+        Option.Some(v) => v,
+        Option.None => { return false }
+    }
+    let sig: Vec<u8> = match signer_inner(children, 7, 4) {
+        Option.Some(v) => v,
+        Option.None => { return false }
+    }
+    signature_shape_ok(pubkey, sig)
+}
+
+/// The signer entries of a bag, read from the Signers field.
+/// A bag built through the adders holds the entries in the
+/// field raw bytes. A decoded bag holds them in the field
+/// children and in the raw bytes. This reader parses the raw
+/// bytes, so both construction paths answer the same way.
+/// No Signers field answers an empty list and a true flag.
+/// A malformed Signers value answers a false flag.
+priv fn signers_entries(bag: TxBag) -> (Vec<Vec<Field>>, bool) {
+    let out: Vec<Vec<Field>> = []
+    for f in bag.fields {
+        if f.type_code == 15 && f.field_code == 3 {
+            if f.raw.len() == 0 || f.raw[f.raw.len() - 1] != 0xf1u8 {
+                return (out, false)
+            }
+            let inner: Vec<u8> = first_bytes(f.raw, f.raw.len() - 1)
+            match decode_blob(inner) {
+                Option.Some(elements) => {
+                    for el in elements {
+                        if el.type_code != 14 { return (out, false) }
+                        out.push(el.children.clone())
+                    }
+                    return (out, true)
+                }
+                Option.None => { return (out, false) }
+            }
+        }
+    }
+    (out, true)
+}
+
+/// The shared signature-state classifier. The answer is one
+/// word. Unsigned means no TxnSignature and no Signers field
+/// stand in the bag. Single-signed means a non-empty
+/// TxnSignature stands with a non-empty SigningPubKey and the
+/// signature shape fits the key. Multisigned means a Signers
+/// field stands with at least one entry, the SigningPubKey
+/// stands present and empty, no TxnSignature stands, and
+/// every entry passes the entry check with no repeated
+/// signer account. Every other shape is malformed. The
+/// classifier reads byte shape only. It establishes no
+/// signer authorization, no key and account association, and
+/// no quorum.
+pub fn signature_state(bag: TxBag) -> str {
+    let spk: Option<Vec<u8>> = bag_get(bag, "SigningPubKey")
+    let sig: Option<Vec<u8>> = bag_get(bag, "TxnSignature")
+    if bag_has(bag, "Signers") {
+        match spk {
+            Option.Some(v) => {
+                if v.len() != 0 { return "malformed" }
+            }
+            Option.None => { return "malformed" }
+        }
+        match sig {
+            Option.Some(_) => { return "malformed" }
+            Option.None => {}
+        }
+        let (entries, ok) = signers_entries(bag)
+        if !ok { return "malformed" }
+        if entries.len() == 0 { return "malformed" }
+        let seen: Vec<Vec<u8>> = []
+        for e in entries {
+            if !signer_entry_ok(e) { return "malformed" }
+            let acct: Vec<u8> = match signer_inner(e, 8, 1) {
+                Option.Some(v) => v,
+                Option.None => { return "malformed" }
+            }
+            for s in seen {
+                if s == acct { return "malformed" }
+            }
+            seen.push(acct)
+        }
+        return "multisigned"
+    }
+    match sig {
+        Option.Some(s) => {
+            match spk {
+                Option.Some(k) => {
+                    if k.len() == 0 { return "malformed" }
+                    if signature_shape_ok(k, s) { "single_signed" } else { "malformed" }
+                }
+                Option.None => "malformed",
+            }
+        }
+        Option.None => "unsigned",
+    }
+}
+
+/// The classifier over a serialized blob. A blob that does
+/// not decode is malformed.
+pub fn signature_state_blob(blob: Vec<u8>) -> str {
+    match decode_blob(blob) {
+        Option.Some(fields) => signature_state(TxBag { fields: fields }),
+        Option.None => "malformed",
+    }
+}
+
 /// One Signer object in field form: Account, SigningPubKey,
-/// TxnSignature.
+/// TxnSignature. The account must stand at 20 bytes. The
+/// signature shape must fit the public key.
 pub fn signer_fields(account_id: Vec<u8>, pubkey: Vec<u8>, signature: Vec<u8>) -> Option<Vec<Field>> {
     if account_id.len() != 20 { return Option<Vec<Field>>.None }
+    if !signature_shape_ok(pubkey, signature) { return Option<Vec<Field>>.None }
     let fields: Vec<Field> = []
     let a: Field = Field { type_code: 8, field_code: 1, raw: account_id.clone(), children: [] }
     let p: Field = Field { type_code: 7, field_code: 3, raw: pubkey.clone(), children: [] }
@@ -579,9 +1068,15 @@ priv fn id_less(a: Vec<u8>, b: Vec<u8>) -> bool {
 /// produces, or signer_fields wrapped in their Signer object).
 /// Entries sort by account ID. A duplicate signer refuses. A
 /// bag that already carries Signers refuses: combine first,
-/// then attach once.
+/// then attach once. Batch C.1 hardens the entry gate. Zero
+/// entries refuse. More than 32 entries refuse. A signer list
+/// holds at most 32 members. Every entry must pass the entry
+/// check: an account at 20 bytes, a public key, and a
+/// signature whose shape fits the key.
 pub fn bag_attach_signers(bag: TxBag, entries: Vec<Field>) -> Option<TxBag> {
     if bag_has(bag, "Signers") { return Option<TxBag>.None }
+    if entries.len() == 0 { return Option<TxBag>.None }
+    if entries.len() > 32 { return Option<TxBag>.None }
     let wrapped: Vec<Vec<Field>> = []
     for e in entries {
         let acct: Option<Vec<u8>> = signer_account_of([e.clone()])
@@ -589,6 +1084,7 @@ pub fn bag_attach_signers(bag: TxBag, entries: Vec<Field>) -> Option<TxBag> {
             Option.Some(_) => {}
             Option.None => { return Option<TxBag>.None }
         }
+        if !signer_entry_ok(e.children) { return Option<TxBag>.None }
         wrapped.push(e.children.clone())
     }
     let sorted: Vec<Vec<Field>> = []
@@ -613,12 +1109,18 @@ pub fn bag_attach_signers(bag: TxBag, entries: Vec<Field>) -> Option<TxBag> {
 
 /// Combines per-signer blobs into the multisigned blob. Each
 /// blob decodes. Each blob's base (every field except Signers)
-/// must re-encode to the same bytes. The base must carry no
-/// TxnSignature and an empty SigningPubKey. Signer entries
-/// merge, duplicates refuse, and the result sorts by account
-/// ID. The combined blob carries the merged Signers and no
-/// master signature: a prepared artifact for submission, built
-/// without any signing inside this function.
+/// must re-encode to the same bytes. Two blobs over different
+/// underlying transactions refuse on that comparison. The base
+/// must carry no TxnSignature. The base must carry a
+/// SigningPubKey. The field must stand present and empty. An
+/// absent SigningPubKey refuses. A non-empty SigningPubKey
+/// refuses. Signer entries merge, duplicates refuse, and the
+/// result sorts by account ID. A combination with zero signer
+/// entries refuses. Every merged entry must pass the entry
+/// check in `bag_attach_signers`. The combined blob carries
+/// the merged Signers and no master signature: a prepared
+/// artifact for submission, built without any signing inside
+/// this function.
 pub fn combine_blobs(blobs: Vec<Vec<u8>>) -> Option<Vec<u8>> {
     if blobs.len() == 0 { return Option<Vec<u8>>.None }
     let base_fields: Vec<Field> = []
@@ -640,11 +1142,16 @@ pub fn combine_blobs(blobs: Vec<Vec<u8>>) -> Option<Vec<u8>> {
                 base.push(f.clone())
             }
         }
+        let spk_seen: bool = false
         for f in base {
-            if f.type_code == 7 && f.field_code == 3 && f.raw.len() != 0 {
-                return Option<Vec<u8>>.None
+            if f.type_code == 7 && f.field_code == 3 {
+                spk_seen = true
+                if f.raw.len() != 0 {
+                    return Option<Vec<u8>>.None
+                }
             }
         }
+        if !spk_seen { return Option<Vec<u8>>.None }
         if first {
             for f in base { base_fields.push(f.clone()) }
             first = false
@@ -653,6 +1160,7 @@ pub fn combine_blobs(blobs: Vec<Vec<u8>>) -> Option<Vec<u8>> {
         }
         for m in mine { entries.push(m.clone()) }
     }
+    if entries.len() == 0 { return Option<Vec<u8>>.None }
     let bag: TxBag = TxBag { fields: base_fields }
     match bag_attach_signers(bag, entries) {
         Option.Some(with_signers) => bag_serialize(with_signers),
@@ -691,16 +1199,48 @@ pub struct DeleteFacts {
     pub trustlines: u64
 }
 
-/// The AccountDelete blockers that stand, named. The rule set
-/// follows the AccountDelete conditions: the account's
-/// sequence must stand at least 256 ledgers behind the current
-/// ledger, and no escrow, payment channel, check, NFToken
-/// page, or trust line may remain. An empty list means the
-/// check names no blocker. The check prepares an answer for a
-/// human or an external signer. It deletes nothing.
+/// The AccountDelete blockers that stand among the supplied
+/// facts, named. The audit source is the current XRPL
+/// documentation. The page is Deleting Accounts on xrpl.org.
+/// The page was read on 2026-12-25 for Batch C.1.
+///
+/// The sequence rule pins the current documentation wording.
+/// The page states that the account Sequence number plus 255
+/// must be less than or equal to the current ledger index.
+/// This function implements that wording. The blocker stands
+/// when sequence plus 255 is greater than the ledger index.
+/// The historical amendment description in XLS-0007 used a
+/// different boundary wording. It stated that the Sequence
+/// must stand at least 256 less than the current ledger
+/// sequence. The two wordings differ at one ledger. At a
+/// ledger index equal to sequence plus 255, the current
+/// wording passes and the historical wording blocks. This
+/// package implements the current wording.
+///
+/// The conditions this check examines are six. The sequence
+/// window. Open escrows. Open payment channels. Open checks.
+/// NFToken pages. Trust lines. The current documentation
+/// names further conditions that this check does not examine.
+/// The unexamined conditions are these. The 1000 object
+/// limit. The NFT remint window over FirstNFTSequence and
+/// MintedNFTokens. Minted NFTs that stand unburned. Reserve
+/// sponsorships in either direction. The remaining deletion
+/// blocker entry types: Bridge, PermissionedDomain, MPToken,
+/// MPTokenIssuance, Vault, XChainOwnedClaimID, and
+/// XChainOwnedCreateAccountClaimID. The transaction cost
+/// condition. Destination-side conditions. The supplied facts
+/// carry no field for any of those conditions.
+///
+/// An empty list means one thing only. The check found no
+/// blocker among the supplied, supported facts. An empty list
+/// never means deletion is safe. An empty list never means
+/// deletion is guaranteed. The check prepares an answer for a
+/// human or an external signer. It deletes nothing. The
+/// sequence comparison runs in u64, so a sequence near the
+/// u32 maximum cannot wrap the window.
 pub fn account_delete_blockers(f: DeleteFacts) -> Vec<str> {
     let out: Vec<str> = []
-    if f.ledger_index < f.sequence + 256 { out.push("sequence_window") }
+    if f.sequence.to_u64() + 255 > f.ledger_index.to_u64() { out.push("sequence_window") }
     if f.escrows > 0 { out.push("escrows") }
     if f.paychans > 0 { out.push("paychans") }
     if f.checks > 0 { out.push("checks") }

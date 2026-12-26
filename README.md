@@ -37,7 +37,10 @@ full pipeline from entropy to a submitted blob.
   Nothing is submitted.
 
 The pure core is one package. Its `package.blood` declares
-`caps: []` and `deps: []`. The compiler holds that line. The secp
+`caps: []` and `deps: []`. The compiler checks that declaration
+for Blood code. That check is capability enforcement at the
+compiler level. It is not operating-system confinement. It
+sandboxes no process and walls off no memory. The secp
 companion is a separate package on purpose. Its FFI grant is
 package-level, so the pure core stays clean.
 
@@ -124,9 +127,11 @@ Each section names the version its own runs used.
   and runs need `LIBRARY_PATH` and `LD_LIBRARY_PATH` to name its
   lib dir. Downstream packages grant the FFI by hand with
   `allow_ffi: true` on the Dep.
-- Secret handling, stated plainly: secret bytes leave the Blood
-  capability jail inside native calls. Blood does not sandbox
-  foreign C code. The wrapper does not wipe Blood-side buffers.
+- Secret handling, stated plainly: secret bytes cross into
+  native calls. The compiler capability check covers Blood
+  code. It does not confine native code at the operating
+  system level. Blood does not sandbox foreign C code. The
+  wrapper does not wipe Blood-side buffers.
 
 ## Batch A — codec completion core
 
@@ -465,7 +470,7 @@ caller passes 21338 in the open.
 ### Multisign
 
 `multisign_payload` builds the exact bytes one signer signs:
-the STM prefix, the signing form with TxnSignature removed,
+the SMT prefix, the signing form with TxnSignature removed,
 and the signer's account ID. The signing form requires an
 empty SigningPubKey, as the ledger does. `signer_fields`
 builds one Signer entry. `bag_attach_signers` attaches the
@@ -504,6 +509,13 @@ rides sfAmount. The exsanguination map named DeliverMax. Both
 oracles agree with each other. The divergence is between the
 map and the definitions, not between Blood and an oracle, and
 this chapter records it rather than papering over it.
+Batch C.1 states the rule in full. DeliverMax is the XRPL
+JSON API v2 name for the serialized sfAmount field. It is
+not a separate binary field. This package adds no synthetic
+DeliverMax field. The adapter rule stands here for any
+future API adapter. An adapter that ever accepts DeliverMax
+normalizes it to Amount. The adapter rejects input that
+carries both names. This batch builds no adapter.
 
 The same bag proves TrustSet, the Clawback form of TrustSet,
 AccountSet with its flag and domain fields, SetRegularKey,
@@ -512,9 +524,15 @@ OfferCreate with the sell flag, and OfferCancel — each byte
 for byte against the oracle. `claim_payload` builds the
 payment-channel claim signing bytes, and the package signature
 over them matches the oracle's. `account_delete_blockers`
-names the conditions that bar an AccountDelete: the 256-ledger
-sequence window, open escrows, open payment channels, open
-checks, NFT pages, and trust lines.
+names the blockers it finds among the supplied facts. The
+check examines six conditions: the sequence window, open
+escrows, open payment channels, open checks, NFT pages, and
+trust lines. Batch C.1 pins the sequence window wording and
+records the conditions the check does not examine. The
+Batch C.1 section below carries both records. An empty
+blocker list means no blocker found among the supplied,
+supported facts. It never means deletion is safe or
+guaranteed.
 
 ### The verdicts
 
@@ -565,6 +583,215 @@ this one: nothing in Batch C submits. The prepare and
 reconcile states stay distinct in the design notes, and an
 unknown outcome will never trigger an automatic replacement
 when submission arrives.
+
+## Batch C.1 — TxBag invariants, checked autofill, multisign hardening
+
+Batch C.1 ran on 2026-12-25. It closes BG-07, BG-08, and
+BG-09. It makes three documentation corrections. It freezes
+the regression baseline for Batch D in `BASELINE.md`.
+
+### BG-07 — TxBag invariants in two stages
+
+Validation now stands in two stages. Stage 1 is wire
+construction. It checks field codes, lengths, ordering,
+encoding, and composite structure. Stage 2 is transaction
+validation. It checks required fields, permitted fields per
+transaction type, transaction-specific constraints, network
+rules, and signature state. `bag_validate_wire` runs stage 1.
+`bag_validate_tx` runs stage 1 and then stage 2.
+`bag_serialize` requires `bag_validate_tx`.
+
+The gate binds every construction path. The `TxBag.fields`
+vector stays public. A bag built by writing that vector
+directly faces the same gate as a bag built through the
+adders. Stage 1 parses every composite value as a strict
+field stream. A closing marker alone does not pass. Stage 1
+also enforces the AccountID length on every path. An
+AccountID value stands at exactly 20 bytes. The raw
+`bag_add` path refused a wrong length only through the typed
+adder before this batch. It refuses on its own now.
+
+The permitted-field lists cover the Batch C working set.
+The types are Payment, TrustSet, Clawback, AccountSet,
+SetRegularKey, SignerListSet, TicketCreate, DepositPreauth,
+AccountDelete, OfferCreate, and OfferCancel. Stage 2 makes
+no permitted-field claim for a type outside that set. The
+common checks still bind those types.
+
+Counted results stand in the verdicts below. A duplicate
+field inserted directly into the vector refuses. An invalid
+AccountID length through the raw API refuses. A malformed
+nested object with a valid closing marker refuses. A wrong
+wire type through a typed adder refuses. A field known to
+the codec but invalid for the transaction type refuses at
+stage 2. Canonical serialization and strict decode agree
+byte for byte.
+
+One defect fell out of the new stage 1 code during the
+batch. The first stage 1 pass treated repeated array
+element codes as duplicate fields. Array elements repeat
+one field code by structure. The check now scopes the
+duplicate rule to field scopes. Array elements validate one
+by one. The combine tests caught the defect before the
+batch closed.
+
+### BG-08 — Checked arithmetic, network identity, delete blockers
+
+Autofill now checks every arithmetic step before it runs.
+The fee step checks the product of the base fee and one
+plus the signer count against the u64 bound. The
+LastLedgerSequence step checks the ledger index plus 20
+against the u32 bound. The blocker check compares the
+sequence window in u64. No addition or multiplication in
+the fill path runs unchecked.
+
+Boundary results stand counted below. The maximum u32
+ledger index refuses the fill. A ledger index of
+4294967275 fills with a LastLedgerSequence of 4294967295.
+A maximum u64 fee input refuses. A fee input of 2^63 with
+one signer refuses at the checked multiplication. A native
+amount of 2^62 minus 1 drops passes. A native amount of
+2^62 drops refuses. A signer count of zero prices the fee
+at the base fee. A signer count of 33 refuses. A signer
+list holds at most 32 members under the current XRPL
+documentation. No multisigned transaction can carry more.
+
+Caller-supplied values keep the standing rule. Autofill
+never overwrites a field the caller set. One conflict now
+refuses. The network_id argument carries the network
+identity of the supplied ledger facts. A bag NetworkID that
+conflicts with that identity refuses the fill. A bag
+NetworkID that matches stands. A bag with no NetworkID
+takes the supplied identity. Autofill never overwrites a
+NetworkID.
+
+The AccountDelete blocker audit pins one source. The
+source is the Deleting Accounts page on xrpl.org. The page
+was read on 2026-12-25. Its sequence wording states that
+the account Sequence number plus 255 must be less than or
+equal to the current ledger index. This package implements
+that wording. The blocker stands when sequence plus 255 is
+greater than the ledger index. At sequence 100 the window
+opens at ledger index 355. The historical amendment
+description in XLS-0007 used a different boundary wording.
+It stated that the Sequence must stand at least 256 less
+than the current ledger sequence. The two wordings differ
+at one ledger. The chapter records both. The code follows
+the current documentation.
+
+The blocker check examines six conditions. The sequence
+window. Open escrows. Open payment channels. Open checks.
+NFToken pages. Trust lines. The current documentation
+names further conditions that the check does not examine.
+The unexamined conditions are these. The 1000 object
+limit. The NFT remint window. Minted NFTs that stand
+unburned. Reserve sponsorships in either direction. The
+Bridge entry type. The PermissionedDomain entry type. The
+MPToken entry type. The MPTokenIssuance entry type. The
+Vault entry type. The two XChainOwned claim ID entry
+types. The transaction cost condition. Destination-side
+conditions. The supplied facts carry no field for any of
+those conditions. An empty blocker list means no blocker
+found among the supplied, supported facts. It never means
+deletion is safe. It never means deletion is guaranteed.
+
+### BG-09 — Multisign hardening and the classifier
+
+The combine path now refuses each defective shape by name.
+A missing SigningPubKey refuses. The field must stand
+present and empty. A non-empty SigningPubKey refuses. Zero
+signer entries refuse. A missing signer account refuses. A
+missing signature refuses. A malformed signature refuses at
+the entry validation stage. A repeated signer account
+refuses. Two blobs over different underlying transactions
+refuse. Permutations of a valid signer set give identical
+combined bytes. A single-bit class mutation of the signed
+base fails signature verification in the cross-check.
+
+The entry validation stage checks signature shape. An
+Ed25519 key takes a 64-byte signature. A secp256k1 key
+takes a DER signature with a consistent length structure.
+Shape is not verification. This package verifies no
+multisign signature in the assembly path.
+
+The signing form now reads generated metadata.
+`crosscheck/gen_fields.py` emits `field_is_signing` from
+the pinned xrpl-py 5.2.0 definitions. Each serialized field
+carries an isSigningField flag in those definitions.
+`bag_signing_fields` keeps the signing fields only. No
+hand-maintained exclusion list exists in the package.
+`fields.blood` regenerated at the same counts as Batch C.
+The file holds 351 field names, 31 types, 82 transaction
+types, and 31 ledger entry types, with 0 collisions.
+
+This batch builds the shared signature-state classifier in
+this package. The classifier is `signature_state` over a
+bag and `signature_state_blob` over a serialized blob. The
+answer is one word: unsigned, single_signed, multisigned,
+or malformed. Ward and Covenant consume or mirror this
+classifier. The classifier reads byte shape only. Byte
+assembly cannot establish signer authorization. Byte
+assembly cannot establish that a key belongs to a signer
+account. Byte assembly cannot establish that a signer set
+meets a quorum. The Batch C live testnet receipt stands as
+evidence for its tested case only.
+
+### Documentation corrections
+
+Three corrections land in this batch. The `prepare.blood`
+module header now states the DeliverMax rule. DeliverMax
+is an XRPL JSON API v2 name for the serialized sfAmount
+field. It is not a separate binary field. No synthetic
+field exists. The adapter rule stands in the full Payment
+section above. The comment above `bag_signing_hash` now
+keeps the three digests distinct. The transaction ID
+digest uses the TXN prefix, 0x54584E00. The single
+signature payload uses the STX prefix, 0x53545800. The
+multisignature payload uses the SMT prefix, 0x534D5400.
+The multisign section above now reads SMT where it read
+STM. A sweep for the CAST verdict phrase found no instance
+of "CAST — built and verified" in this repo. The phrase
+stands nowhere here, so no line needed that change. A
+second sweep corrected every line that blurred compiler
+capability enforcement with operating-system confinement.
+The layout note, the piece 5 secret handling note, the
+read frame header, the secp companion notes, and
+`blood-resource.json` now state the boundary in the same
+words. The compiler checks the caps declaration for Blood
+code. That check is not an operating-system sandbox.
+
+### The verdicts
+
+`blood check` ok. `blood lint` 0 findings. The one recorded
+`clone_in_loop` allowance in `blood-lint.json` stands
+unchanged. No new allowance stands. `blood test` 75/75.
+The count stood at 57 before the batch. This batch adds 18
+tests.
+
+The prepare cross-check (`crosscheck/prepare.py`) stands at
+70/70 AGREE. The count stood at 46 before the batch. This
+batch adds 24 checks. The new checks cover the stage 1 and
+stage 2 refusals, the fill boundaries, the network identity
+rule, a third signer with a permuted combination, the
+mutation verification failure, five classifier states, and
+the two new combine refusals. The blocker cases moved to
+the pinned wording. One case pins the exact boundary at
+sequence 100 and ledger index 355.
+
+The sampled sweep (`crosscheck/prepare_sweep.py`) stands at
+400 sampled checks with 0 failed. Sampled evidence is not a
+proof, and this chapter calls it sampled.
+
+Every prior suite re-ran and stands at its recorded count:
+decode 188/188 with 5/5 adversarial refusals, amounts
+293/293, types 81/81, keys 30/30, sign 18/18, secp256k1
+40/40, tx-ID 4/4, X-address 103/103, RIPEMD-160 9/9, codec
+15/15, and the xrpl.js fixture check at 18/18 encodes,
+157/157 rendered lines, 18/18 re-encodes.
+
+`BASELINE.md` freezes this evidence as the named XRPL
+regression baseline. Batch D's Xahau delta must not regress
+it.
 
 ## Run the checks
 

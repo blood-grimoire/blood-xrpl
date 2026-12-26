@@ -11,10 +11,12 @@
 /// in the parent repo describes the pull request shape. This package
 /// is the fallback home, kept package-shaped on purpose.
 ///
-/// LAB-GRADE ONLY. Secret key material leaves the Blood capability
-/// jail while it sits in native calls. Blood does not sandbox foreign
-/// C code. The library does not wipe Blood-side buffers. No real key
-/// goes near this package. Throwaway testnet keys only.
+/// LAB-GRADE ONLY. Secret key material crosses into native calls.
+/// The compiler capability check covers Blood code. It does not
+/// confine native code at the operating system level. Blood does
+/// not sandbox foreign C code. The library does not wipe Blood-side
+/// buffers. No real key goes near this package. Throwaway testnet
+/// keys only.
 Package {
     name: "secp256k1-sign"
     src: "."

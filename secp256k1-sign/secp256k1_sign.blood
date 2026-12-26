@@ -16,7 +16,8 @@
 ///
 /// Secret handling, stated plainly:
 /// - Secret bytes cross into native code. Blood does not sandbox
-///   foreign C code, and the capability jail does not apply inside
+///   foreign C code. The compiler capability check covers Blood
+///   code only. It confers no operating-system confinement inside
 ///   the library.
 /// - Blood-side secret buffers are not wiped by this wrapper.
 /// - Lab-grade only: throwaway testnet keys only.
